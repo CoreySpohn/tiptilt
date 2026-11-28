@@ -328,7 +328,8 @@ def maintained_residual_field(
         gain: Loop gain (0 = the open-loop reference field).
         regularization: Tikhonov term of the default EFC controller.
         epoch: Day zero of the field's clock, an ``Epoch``. Pass the scene
-            epoch that ``epoch_d`` was measured from.
+            epoch that ``epoch_d`` was measured from. In the float32 lane,
+            use the event epoch.
         epoch_d: Days from ``epoch`` mapping to ``time_s = 0``. Default 0.0. The
             renderer passes days on ``epoch`` obtained from the event with
             ``Exposure.on_epoch``.

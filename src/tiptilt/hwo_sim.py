@@ -307,7 +307,8 @@ class HwoSimSpeckleField(AbstractSpeckleField):
 
     Attributes:
         grid: Native focal sampling and frame.
-        epoch: Day zero of the field's clock; static host metadata.
+        epoch: Day zero of the field's clock; static host metadata. In the
+            float32 lane, use the event epoch (with ``epoch_d`` zero).
         epoch_d: Days from ``epoch`` at zero elapsed seconds.
         wavelengths_nm: Wavelength metadata in delivery order.
         e_nom: Nominal field at each wavelength and dark-zone pixel.
@@ -370,7 +371,8 @@ class HwoSimSpeckleField(AbstractSpeckleField):
             wavelengths_nm: Concrete delivered wavelengths, (num_wl,).
             grid: Native sampling and Frame from replay provenance.
             epoch: Day zero of the field's clock, an ``Epoch``. Pass the scene
-                epoch that ``epoch_d`` was measured from.
+                epoch that ``epoch_d`` was measured from. In the float32 lane,
+                use the event epoch.
             epoch_d: Days from ``epoch`` mapping to ``time_s = 0``. Default 0.0.
                 The renderer passes days on ``epoch`` obtained from the event
                 with ``Exposure.on_epoch``.
@@ -446,8 +448,6 @@ class HwoSimSpeckleField(AbstractSpeckleField):
 
     def __check_init__(self):
         """Require a finite clock origin and exactly one consistent drift form."""
-        if not math.isfinite(self.epoch_d):
-            raise ValueError("epoch_d must be finite")
         if self.dark_zone_index.shape[0] != self.e_nom.shape[1]:
             raise ValueError(
                 f"dark_zone has {self.dark_zone_index.shape[0]} pixels but e_nom "
@@ -618,6 +618,7 @@ class HwoSimSpeckleField(AbstractSpeckleField):
     def with_drift(
         self,
         *,
+        epoch: Epoch | None = None,
         epoch_d: float | None = None,
         amplitude: Array | None = None,
         frequency_hz: Array | None = None,
@@ -634,7 +635,13 @@ class HwoSimSpeckleField(AbstractSpeckleField):
         so the copy can be made inside ``eqx.filter_jit``.
 
         Args:
-            epoch_d: New clock origin. None keeps the current one.
+            epoch: New day zero of the clock, an ``Epoch``. None keeps the
+                current one. ``epoch`` moves day zero and ``epoch_d`` places
+                the origin from it. In the float32 lane use the event epoch
+                with a zero ``epoch_d``; a field left on another epoch is
+                refused there.
+            epoch_d: New clock origin in days from ``epoch``. None keeps the
+                current one.
             amplitude: New drift amplitudes. None keeps the current ones.
             frequency_hz: New drift frequencies. None keeps the current ones.
             phase: New drift phases. None keeps the current ones.
@@ -653,12 +660,13 @@ class HwoSimSpeckleField(AbstractSpeckleField):
                 "to point it at a different window or series."
             )
         return self._reanchor(
-            epoch_d, amplitude=amplitude, frequency_hz=frequency_hz, phase=phase
+            epoch, epoch_d, amplitude=amplitude, frequency_hz=frequency_hz, phase=phase
         )
 
     def with_tabulated_drift(
         self,
         *,
+        epoch: Epoch | None = None,
         epoch_d: float | None = None,
         drift_time_s: Array | None = None,
         drift_coefficients: Array | None = None,
@@ -673,7 +681,13 @@ class HwoSimSpeckleField(AbstractSpeckleField):
         :meth:`with_drift`, only the supplied values are converted.
 
         Args:
-            epoch_d: New clock origin. None keeps the current one.
+            epoch: New day zero of the clock, an ``Epoch``. None keeps the
+                current one. ``epoch`` moves day zero and ``epoch_d`` places
+                the origin from it. In the float32 lane use the event epoch
+                with a zero ``epoch_d``; a field left on another epoch is
+                refused there.
+            epoch_d: New clock origin in days from ``epoch``. None keeps the
+                current one.
             drift_time_s: New abscissa, (T,). None keeps the current one.
             drift_coefficients: New series, (T, num_seg, num_zern). None keeps
                 the current one.
@@ -691,14 +705,17 @@ class HwoSimSpeckleField(AbstractSpeckleField):
                 "construct a new field with drift_coefficients."
             )
         return self._reanchor(
-            epoch_d, drift_time_s=drift_time_s, drift_coefficients=drift_coefficients
+            epoch,
+            epoch_d,
+            drift_time_s=drift_time_s,
+            drift_coefficients=drift_coefficients,
         )
 
-    def _reanchor(self, epoch_d, **drift) -> "HwoSimSpeckleField":
+    def _reanchor(self, epoch, epoch_d, **drift) -> "HwoSimSpeckleField":
         """Copy with the supplied clock origin and drift arrays, all else as stored.
 
         The supplied drift arrays go in through ``eqx.tree_at`` after the same
-        conversion the constructor applies. ``epoch_d`` is a static field,
+        conversion the constructor applies. ``epoch`` and ``epoch_d`` are static fields,
         which ``eqx.tree_at`` cannot reach, so it is set on a fresh object the
         way Equinox's own unflattening sets fields. The result is always a new
         object, even with nothing supplied, and this field is never changed.
@@ -722,6 +739,8 @@ class HwoSimSpeckleField(AbstractSpeckleField):
             )
         else:
             new = copy.copy(self)
+        if epoch is not None:
+            object.__setattr__(new, "epoch", epoch)
         if epoch_d is not None:
             object.__setattr__(new, "epoch_d", float(epoch_d))
         for cls in type(new).__mro__:

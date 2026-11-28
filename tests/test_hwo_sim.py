@@ -612,6 +612,55 @@ class TestHwoSimSpeckleField:
         with pytest.raises(ValueError, match="sinusoid"):
             _field(delivery, **_sinusoid()).with_tabulated_drift(epoch_d=1.0)
 
+    @pytest.mark.parametrize("bad", [None, 1.5])
+    def test_epoch_type_is_refused_by_the_base_check(self, delivery, bad):
+        """Fails if a field is built, or re-anchored, on a non-Epoch epoch.
+
+        Truth source: the abstract speckle field check in optixstuff, which
+        this class must satisfy and not repeat. The constructor and both
+        copy helpers must refuse a non-``Epoch`` with ``TypeError``.
+        """
+        kwargs = dict(
+            wavelengths_nm=delivery["wavelengths_nm"],
+            grid=delivery["grid"],
+            contrast_to_flux_fraction=SCALE,
+            **_sinusoid(),
+        )
+        with pytest.raises(TypeError, match="Epoch"):
+            HwoSimSpeckleField(
+                delivery["E0"],
+                delivery["G"],
+                delivery["dark_zone"],
+                epoch=bad,
+                **kwargs,
+            )
+        field = _field(delivery, **_sinusoid())
+        with pytest.raises(TypeError, match="Epoch"):
+            field.with_drift(epoch=bad if bad is not None else 1.5)
+        with pytest.raises(TypeError, match="Epoch"):
+            _field(delivery, **_tabulated()).with_tabulated_drift(epoch=1.5)
+        with pytest.raises(ValueError, match="finite"):
+            field.with_drift(epoch_d=float("nan"))
+
+    def test_copy_helpers_move_the_field_onto_another_epoch(self, delivery):
+        """Fails if a helper drops, ignores or mislabels the requested epoch.
+
+        Truth source: the epoch passed in. The copy carries it, keeps the gain
+        array as the same object, and a call without ``epoch`` keeps the
+        stored one.
+        """
+        other = Epoch(2460000.0, 0.25, "tdb")
+        sinusoid = _field(delivery, **_sinusoid())
+        moved = sinusoid.with_drift(epoch=other)
+        assert moved.epoch == other and moved.epoch != EPOCH
+        assert moved.gain is sinusoid.gain and sinusoid.epoch == EPOCH
+        assert moved.with_drift(epoch_d=1.0).epoch == other
+        tabulated = _field(delivery, **_tabulated())
+        moved = tabulated.with_tabulated_drift(epoch=other, epoch_d=0.0)
+        assert moved.epoch == other and moved.epoch_d == 0.0
+        assert moved.gain is tabulated.gain and tabulated.epoch == EPOCH
+        assert tabulated.with_tabulated_drift(epoch_d=1.0).epoch == EPOCH
+
     def test_max_safe_elapsed_follows_float32_resolution(self, delivery):
         eps32 = float(np.finfo(np.float32).eps)
         sinusoid = _field(delivery, **_sinusoid())

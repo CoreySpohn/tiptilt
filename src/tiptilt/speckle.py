@@ -380,7 +380,8 @@ def correlated_drift_field(
             (nonnegative, positive total; only its shape matters, it is
             renormalized).
         epoch: Day zero of the field's clock, an ``Epoch``. Pass the scene
-            epoch that ``epoch_d`` was measured from.
+            epoch that ``epoch_d`` was measured from. In the float32 lane,
+            use the event epoch.
         epoch_d: Days from ``epoch`` mapping to ``time_s = 0``. Default 0.0. The
             renderer passes days on ``epoch`` obtained from the event with
             ``Exposure.on_epoch``.
@@ -455,7 +456,8 @@ def grouped_drift_field(
             ``(m, f)`` array) but the grids and PSD shapes may differ.
         key: A JAX PRNG key freezing the drawn realization.
         epoch: Day zero of the field's clock, an ``Epoch``. Pass the scene
-            epoch that ``epoch_d`` was measured from.
+            epoch that ``epoch_d`` was measured from. In the float32 lane,
+            use the event epoch.
         epoch_d: Days from ``epoch`` mapping to ``time_s = 0``. Default 0.0. The
             renderer passes days on ``epoch`` obtained from the event with
             ``Exposure.on_epoch``.
@@ -556,7 +558,8 @@ def correlated_channel_fields(
             non-common-path block. Its modes must follow the same wavelength law
             as the shared modes, given by ``mcl.kind``.
         epoch: Day zero of the field's clock, an ``Epoch``. Pass the scene
-            epoch that ``epoch_d`` was measured from.
+            epoch that ``epoch_d`` was measured from. In the float32 lane,
+            use the event epoch.
         epoch_d: Days from ``epoch`` mapping to ``time_s = 0``. Default 0.0. The
             renderer passes days on ``epoch`` obtained from the event with
             ``Exposure.on_epoch``.
