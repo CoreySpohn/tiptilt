@@ -93,6 +93,51 @@ coefficients_nm = creep_trajectory(jnp.array([0.02, -0.005]), times_s=times_s)
 print(coefficients_nm)
 ```
 
+## Replaying a residual through the renderer
+
+A speckle field belongs to one configuration of an `optixstuff.Observatory`.
+Every field carries a static `epoch`, its own day zero, and `epoch_d` counts
+days from it. The renderer states the event on that epoch with
+`Exposure.on_epoch(field.epoch)`, so the hardware clock never reads a scene
+epoch. Pass the epoch that `epoch_d` was measured from when you build a field.
+The replay is signed: the residual adds to the calibrated stellar floor of the
+coronagraph and can lower it where it interferes against the nominal field.
+
+The block below needs a coronagraph, a detector and a scene, which are built
+elsewhere, so it is not run here.
+
+```python notest
+import coronagraphoto as cp
+from hwoutils.epoch import Epoch
+
+from tiptilt.maintenance import maintained_residual_field
+
+epoch = Epoch(2451545.0)
+residual, history = maintained_residual_field(
+    path,
+    field,
+    1,
+    mask,
+    drift=drift,
+    command0=command0,
+    epoch=epoch,
+    drift_stage=0,
+    n_steps=6,
+    dt_s=1.0,
+    gain=0.7,
+    regularization=1e-9,
+)
+observatory = eqx.tree_at(
+    lambda o: o.instruments[0].speckle,
+    observatory,
+    residual,
+    is_leaf=lambda v: v is None,
+)
+exposure = cp.build_exposure(bands, epoch=epoch, instrument="imager", time_d=0.0)
+sampling = cp.build_sampling(observatory, exposure, scene=scene)
+rates = cp.expected(scene, observatory, exposure, sampling=sampling)
+```
+
 ## Layout
 
 - `src/tiptilt/` -- the package.

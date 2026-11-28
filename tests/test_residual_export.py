@@ -5,6 +5,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from hwoutils.constants import d2s, s2d
+from hwoutils.epoch import Epoch
 from optixstuff.grids import Frame, PixelGrid
 from optixstuff.speckle import AbstractSpeckleField
 from physicaloptix import (
@@ -19,6 +20,8 @@ from physicaloptix import (
 
 from tiptilt.control import close_dark_hole
 from tiptilt.maintenance import maintain_dark_hole, maintained_residual_field
+
+EPOCH = Epoch()
 
 pytestmark = pytest.mark.float64_only(reason="export of actively controlled residuals")
 
@@ -115,6 +118,7 @@ def test_realized_field_matches_direct_propagation():
         drift=_ramp_drift(),
         command0=command0,
         **COMMON,
+        epoch=EPOCH,
     )
     _, _, trajectory = maintain_dark_hole(
         path,
@@ -158,9 +162,13 @@ def test_seam_contract_and_closed_beats_open():
     path, field, mask = _setup()
     command0 = _dug_command0(path, field, mask)
     kwargs = dict(drift=_ramp_drift(), command0=command0)
-    closed, _ = maintained_residual_field(path, field, 1, mask, **kwargs, **COMMON)
+    closed, _ = maintained_residual_field(
+        path, field, 1, mask, **kwargs, **COMMON, epoch=EPOCH
+    )
     open_kwargs = {**COMMON, "gain": 0.0}
-    opened, _ = maintained_residual_field(path, field, 1, mask, **kwargs, **open_kwargs)
+    opened, _ = maintained_residual_field(
+        path, field, 1, mask, **kwargs, **open_kwargs, epoch=EPOCH
+    )
     assert isinstance(closed, AbstractSpeckleField)
     late = (COMMON["n_steps"] - 1) * COMMON["dt_s"]
     d_closed = closed.realize(wavelength_nm=WL, elapsed_s=late).data

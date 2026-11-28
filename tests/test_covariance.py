@@ -4,6 +4,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from hwoutils.epoch import Epoch
 from hwoutils.numerics import COARSEST, eps, roundoff
 from hwoutils.precision import PrecisionError
 from optixstuff import FocalResponse
@@ -19,6 +20,8 @@ from tiptilt.speckle import (
     ou_covariance,
     random_walk_trajectory,
 )
+
+EPOCH = Epoch()
 
 
 @pytest.fixture(scope="module")
@@ -55,10 +58,12 @@ def test_tiny_indefinite_block_is_rejected(builder, response):
     kwargs = dict(key=key, frequencies_hz=frequencies, psd=powers)
     if builder == "correlated":
         with pytest.raises(ValueError, match="semidefinite"):
-            correlated_drift_field(response, invalid, **kwargs)
+            correlated_drift_field(response, invalid, **kwargs, epoch=EPOCH)
     elif builder == "grouped":
         with pytest.raises(ValueError, match="semidefinite"):
-            grouped_drift_field(response, [(invalid, frequencies, powers)], key=key)
+            grouped_drift_field(
+                response, [(invalid, frequencies, powers)], key=key, epoch=EPOCH
+            )
     elif builder == "walk":
         with pytest.raises(ValueError, match="semidefinite"):
             random_walk_trajectory(invalid, key=key, times_s=[0, 1])
@@ -72,7 +77,7 @@ def test_tiny_indefinite_block_is_rejected(builder, response):
         shared = invalid if builder == "shared" else np.eye(2)
         local = {"a": (response.G, invalid)} if builder == "local" else None
         with pytest.raises(ValueError, match="semidefinite"):
-            correlated_channel_fields(mcl, shared, local=local, **kwargs)
+            correlated_channel_fields(mcl, shared, local=local, **kwargs, epoch=EPOCH)
 
 
 @pytest.mark.parametrize("compiled", [False, True])
@@ -196,7 +201,9 @@ def test_grouped_grid_layout_uses_the_supplied_frequencies(
     groups = [(np.eye(1), f, np.ones(3)) for f in (frequencies, other)]
 
     def build(key):
-        return grouped_drift_field(response, groups, key=key).frequencies_hz
+        return grouped_drift_field(
+            response, groups, key=key, epoch=EPOCH
+        ).frequencies_hz
 
     evaluate = jax.jit(build) if compiled else build
     expected_shape = (2, 3) if distinct else (3,)
@@ -226,7 +233,10 @@ def test_large_carrier_lines_are_resolved_in_the_synthesized_field(
 
     def build(key):
         field = grouped_drift_field(
-            response, [(np.eye(2), frequencies, np.ones(3))], key=key
+            response,
+            [(np.eye(2), frequencies, np.ones(3))],
+            key=key,
+            epoch=EPOCH,
         )
         return field.coefficients(elapsed_s=0.5), field.amplitudes, field.phases
 
@@ -255,7 +265,9 @@ def test_compiled_grouped_grid_cannot_store_infinite_frequencies(response):
 
     @jax.jit
     def build(key):
-        return grouped_drift_field(response, groups, key=key).frequencies_hz
+        return grouped_drift_field(
+            response, groups, key=key, epoch=EPOCH
+        ).frequencies_hz
 
     with pytest.raises(ValueError, match="do not fit float32"):
         build(jax.random.key(0))

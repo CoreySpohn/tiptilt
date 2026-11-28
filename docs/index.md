@@ -25,6 +25,15 @@ layers pick it up without any change. Space wavefront control is the
 priority; atmospheric turbulence shares the loop, the mode basis, and
 the residual interface.
 
+A speckle field sits on one named configuration of an `optixstuff.Observatory`
+and carries its own static `epoch`. Its `epoch_d` counts days from that epoch,
+and the renderer reads the field at the event stated on it with
+`Exposure.on_epoch`, so the field clock is independent of any scene. The
+replay is signed: the residual adds to the calibrated stellar floor and can
+lower it where it interferes against the nominal field. A released replay
+keeps its meaning when its field is built with `epoch` set to the scene epoch
+that `epoch_d` was measured from.
+
 ```{toctree}
 :maxdepth: 1
 

@@ -5,6 +5,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from hwoutils.epoch import Epoch
 from hwoutils.numerics import eps, roundoff
 from optixstuff import FocalResponse
 from optixstuff.grids import Frame, Measure, PixelGrid
@@ -16,6 +17,8 @@ from tiptilt.speckle import (
     correlated_drift_field,
     grouped_drift_field,
 )
+
+EPOCH = Epoch()
 
 
 def _e_in(norm, du=0.25):
@@ -80,8 +83,8 @@ class TestCorrelatedDriftField:
             psd=jnp.ones(16),
         )
         with pytest.raises(ValueError, match=r"\(1, 1\).*2 modes"):
-            correlated_drift_field(response, jnp.eye(1), **kwargs)
-        field = correlated_drift_field(response, jnp.eye(2), **kwargs)
+            correlated_drift_field(response, jnp.eye(1), **kwargs, epoch=EPOCH)
+        field = correlated_drift_field(response, jnp.eye(2), **kwargs, epoch=EPOCH)
         assert field.coefficients(elapsed_s=0.0).shape == (2,)
 
     def test_returns_an_analytic_speckle_field(self):
@@ -95,6 +98,7 @@ class TestCorrelatedDriftField:
             key=jax.random.PRNGKey(0),
             frequencies_hz=freqs,
             psd=psd,
+            epoch=EPOCH,
         )
         from physicaloptix import AnalyticSpeckleField
 
@@ -119,8 +123,8 @@ class TestCorrelatedDriftField:
             frequencies_hz=freqs,
             psd=psd,
         )
-        first = correlated_drift_field(*args, **kw)
-        second = correlated_drift_field(*args, **kw)
+        first = correlated_drift_field(*args, **kw, epoch=EPOCH)
+        second = correlated_drift_field(*args, **kw, epoch=EPOCH)
         np.testing.assert_array_equal(
             np.asarray(first.amplitudes), np.asarray(second.amplitudes)
         )
@@ -148,6 +152,7 @@ class TestCorrelatedDriftField:
                 key=jax.random.PRNGKey(0),
                 frequencies_hz=jnp.linspace(1e-4, 1e-2, 8),
                 psd=psd,
+                epoch=EPOCH,
             )
 
     def test_rejects_indefinite_covariance(self):
@@ -160,6 +165,7 @@ class TestCorrelatedDriftField:
                 key=jax.random.PRNGKey(0),
                 frequencies_hz=jnp.linspace(1e-4, 1e-2, 8),
                 psd=jnp.ones(8),
+                epoch=EPOCH,
             )
 
     def test_rejects_asymmetric_covariance(self):
@@ -172,6 +178,7 @@ class TestCorrelatedDriftField:
                 key=jax.random.PRNGKey(0),
                 frequencies_hz=jnp.linspace(1e-4, 1e-2, 8),
                 psd=jnp.ones(8),
+                epoch=EPOCH,
             )
 
     def test_warns_when_neff_is_low(self):
@@ -187,6 +194,7 @@ class TestCorrelatedDriftField:
                 key=jax.random.PRNGKey(0),
                 frequencies_hz=jnp.linspace(1e-4, 1e-2, 8),
                 psd=red,
+                epoch=EPOCH,
             )
 
 
@@ -220,6 +228,7 @@ class TestPsdIsADensity:
                 key=key,
                 frequencies_hz=freqs,
                 psd=psd,
+                epoch=EPOCH,
             )
             return jnp.stack(
                 [field.coefficients(elapsed_s=float(t))[0] for t in [0.0, *lags]]
@@ -268,6 +277,7 @@ class TestPsdIsADensity:
                 key=jax.random.PRNGKey(0),
                 frequencies_hz=jnp.linspace(1e-4, 1e-2, 8),
                 psd=jnp.ones(7),
+                epoch=EPOCH,
             )
 
 
@@ -301,6 +311,7 @@ class TestGroupedDriftField:
                 _focal_response(e_nom, g),
                 groups,
                 key=key,
+                epoch=EPOCH,
             )
             return jnp.stack(
                 [field.coefficients(elapsed_s=0.0), field.coefficients(elapsed_s=lag)]
@@ -318,6 +329,7 @@ class TestGroupedDriftField:
             _focal_response(e_nom, g),
             self._blocks(),
             key=jax.random.PRNGKey(0),
+            epoch=EPOCH,
         )
         assert field.frequencies_hz.shape == (2, 48)
         assert field.amplitudes.shape == (2, 48)
@@ -336,6 +348,7 @@ class TestGroupedDriftField:
             _focal_response(e_nom, g),
             groups,
             key=jax.random.PRNGKey(0),
+            epoch=EPOCH,
         )
         assert field.frequencies_hz.shape == (48,)
 
@@ -350,6 +363,7 @@ class TestGroupedDriftField:
                 _focal_response(e_nom, g),
                 [(cov, freqs, psd)],
                 key=key,
+                epoch=EPOCH,
             )
             return field.coefficients(elapsed_s=0.0)
 
@@ -365,6 +379,7 @@ class TestGroupedDriftField:
                 _focal_response(e_nom, g),
                 [(jnp.asarray([[1.0]]), freqs, psd)],
                 key=jax.random.PRNGKey(0),
+                epoch=EPOCH,
             )
 
     def test_frequency_counts_must_agree(self):
@@ -377,6 +392,7 @@ class TestGroupedDriftField:
                     (jnp.asarray([[1.0]]), *self._grid(1e-4, n=32)),
                 ],
                 key=jax.random.PRNGKey(0),
+                epoch=EPOCH,
             )
 
     def test_empty_groups_are_rejected(self):
@@ -386,6 +402,7 @@ class TestGroupedDriftField:
                 _focal_response(e_nom, g),
                 [],
                 key=jax.random.PRNGKey(0),
+                epoch=EPOCH,
             )
 
 
@@ -443,6 +460,7 @@ class TestPhysicaloptixIntegration:
             ),
             times,
             eps_table,
+            epoch=EPOCH,
         )
         out = speckle.realize(wavelength_nm=500.0, elapsed_s=50.0).data
         assert out.shape == (32, 32)
@@ -462,7 +480,7 @@ def test_shared_law_matches_density_parent_formula(ingredients):
     """
     from optixstuff.speckle import LinearSpeckleField
 
-    field = TabulatedSpeckleField(**ingredients)
+    field = TabulatedSpeckleField(**ingredients, epoch=EPOCH)
     assert isinstance(field, LinearSpeckleField)
     assert type(field).realize is LinearSpeckleField.realize
     assert type(field).broadened is LinearSpeckleField.broadened
@@ -498,7 +516,7 @@ def test_tabulated_clock_origin_and_seconds(ingredients):
     Args:
         ingredients: Synthetic tabulated drift and optical response.
     """
-    field = TabulatedSpeckleField(**ingredients, epoch_d=100.0)
+    field = TabulatedSpeckleField(**ingredients, epoch_d=100.0, epoch=EPOCH)
     elapsed = np.array([-1.0, 0.0, 5.0, 10.0, 15.0, 21.0])
     expected = np.array(
         [[0.0, 0.0], [0.0, 0.0], [0.5, -0.5], [1.0, -1.0], [1.5, -0.25], [2.0, 0.5]]
@@ -524,6 +542,7 @@ def _tabulated(epoch_d):
         [0.0, 10.0, 20.0],
         [[0.0, 0.0], [1.0, -1.0], [2.0, 0.5]],
         epoch_d=epoch_d,
+        epoch=EPOCH,
     )
 
 
@@ -548,6 +567,7 @@ def _hwo_sim(epoch_d):
         amplitude=rng.random(shape),
         frequency_hz=rng.random(shape) * 1e-3,
         phase=rng.random(shape) * 2 * np.pi,
+        epoch=EPOCH,
     )
 
 
@@ -622,12 +642,14 @@ def test_tabulated_time_is_conditioned_before_narrowing(hwo_sim, host_knots, pre
             contrast_to_flux_fraction=1.0,
             drift_time_s=knots,
             drift_coefficients=jnp.asarray([[[0.0]], [[1.0]]], dtype=jnp.float32),
+            epoch=EPOCH,
         )
     else:
         field = TabulatedSpeckleField(
             _focal_response(np.zeros((1, 1)), np.ones((1, 1, 1))),
             knots,
             jnp.asarray([[0.0], [1.0]], dtype=jnp.float32),
+            epoch=EPOCH,
         )
 
     def read(elapsed):
@@ -722,6 +744,7 @@ def test_density_normalization_number_is_unchanged():
         ),
         jnp.array([0.0, 10.0]),
         jnp.array([[0.0], [1.0]]),
+        epoch=EPOCH,
     )
     value = field.realize(wavelength_nm=500.0, elapsed_s=5.0).data[0, 0]
     assert abs(float(value) - 0.066) <= roundoff(0.066, n_ops=8, dtype=value.dtype)

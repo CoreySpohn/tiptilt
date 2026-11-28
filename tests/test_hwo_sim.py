@@ -6,11 +6,14 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from astropy.io import fits
+from hwoutils.epoch import Epoch
 from hwoutils.numerics import roundoff, sum_roundoff
 from optixstuff.grids import Frame, Measure, PixelGrid
 from optixstuff.speckle import AbstractSpeckleField
 
 from tiptilt.hwo_sim import HwoSimSpeckleField, load_hwo_sim, segment_zernike_series
+
+EPOCH = Epoch()
 
 NUM_WL, NUM_SEG, NUM_ZERN = 3, 2, 4
 WAVELENGTHS_NM = np.array([500.0, 550.0, 600.0])
@@ -51,6 +54,7 @@ def _field(delivery, **drift):
         epoch_d=0.0,
         contrast_to_flux_fraction=SCALE,
         **drift,
+        epoch=EPOCH,
     )
 
 
@@ -116,6 +120,7 @@ def _two_planes(wavelengths_nm, *, e_nom=None, gain=None):
         contrast_to_flux_fraction=1.0,
         drift_time_s=[0.0],
         drift_coefficients=[[[0.0]]],
+        epoch=EPOCH,
     )
 
 

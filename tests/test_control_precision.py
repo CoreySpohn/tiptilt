@@ -6,6 +6,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from hwoutils.epoch import Epoch
 from hwoutils.leaves import canonical
 from hwoutils.precision import PrecisionError
 from physicaloptix import ZernikeWavefrontSensor
@@ -256,6 +257,7 @@ def test_loop_drivers_require_float64(refuses, model, scenario):
         *args,
         **loop,
         **maintenance,
+        epoch=Epoch(),
         through="maintain_dark_hole",
     )
     refuses(tt.run_multichannel, **p, wavelength_nm=500.0)

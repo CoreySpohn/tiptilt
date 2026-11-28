@@ -43,6 +43,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from astropy.io import fits
+from hwoutils.epoch import Epoch
 from hwoutils.interpolation import interp_linear
 from hwoutils.leaves import as_bulk_leaf, as_float_leaf, is_traced
 from hwoutils.numerics import COARSEST, is_uniform
@@ -300,13 +301,14 @@ class HwoSimSpeckleField(AbstractSpeckleField):
     ``epoch_d`` is placement metadata, a static host binary64 float.
     :meth:`coefficients`, :meth:`realize` and :meth:`decompose_delta` take
     ``elapsed_s``, seconds since the clock origin, and do not read
-    ``epoch_d``. Convert scene time with ``elapsed_s(time_d)``, which refuses
-    a float32 time at a nonzero epoch. In float32 the drift is exact only
+    ``epoch_d``. Convert time stated on ``epoch`` with ``elapsed_s(time_d)``,
+    which refuses a float32 time at a nonzero epoch. In float32 the drift is exact only
     while ``elapsed_s`` stays under :meth:`max_safe_elapsed_s`.
 
     Attributes:
         grid: Native focal sampling and frame.
-        epoch_d: Scene days at zero elapsed seconds.
+        epoch: Day zero of the field's clock; static host metadata.
+        epoch_d: Days from ``epoch`` at zero elapsed seconds.
         wavelengths_nm: Wavelength metadata in delivery order.
         e_nom: Nominal field at each wavelength and dark-zone pixel.
         gain: Sensitivities with flattened mode axes.
@@ -320,6 +322,7 @@ class HwoSimSpeckleField(AbstractSpeckleField):
     """
 
     grid: PixelGrid
+    epoch: Epoch = eqx.field(static=True)
     epoch_d: float = eqx.field(static=True, converter=float)
     wavelengths_nm: Array
     _plane_order: tuple[int, ...] = eqx.field(static=True)
@@ -343,6 +346,7 @@ class HwoSimSpeckleField(AbstractSpeckleField):
         *,
         wavelengths_nm: ArrayLike,
         grid: PixelGrid,
+        epoch: Epoch,
         epoch_d: float = 0.0,
         contrast_to_flux_fraction: float,
         amplitude: Array | None = None,
@@ -365,7 +369,11 @@ class HwoSimSpeckleField(AbstractSpeckleField):
                 pixel axis of ``e_nom`` and ``G``.
             wavelengths_nm: Concrete delivered wavelengths, (num_wl,).
             grid: Native sampling and Frame from replay provenance.
-            epoch_d: Days from the scene epoch mapping to ``time_s = 0``. Default 0.0.
+            epoch: Day zero of the field's clock, an ``Epoch``. Pass the scene
+                epoch that ``epoch_d`` was measured from.
+            epoch_d: Days from ``epoch`` mapping to ``time_s = 0``. Default 0.0.
+                The renderer passes days on ``epoch`` obtained from the event
+                with ``Exposure.on_epoch``.
             contrast_to_flux_fraction: Scale from peak-referenced contrast to
                 flux fraction per pixel.
             amplitude: Sinusoid drift amplitudes, (num_seg, num_zern,
@@ -386,6 +394,7 @@ class HwoSimSpeckleField(AbstractSpeckleField):
         self.grid = grid
         if grid.unit != "lod" or grid.shape != dark_zone.shape:
             raise ValueError("grid must be native lod and match dark_zone")
+        self.epoch = epoch
         self.epoch_d = epoch_d
         if is_traced(wavelengths_nm):
             raise ValueError("wavelengths_nm must be concrete plane centers")

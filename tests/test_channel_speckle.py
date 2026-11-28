@@ -6,11 +6,14 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from hwoutils.epoch import Epoch
 from optixstuff import FocalResponse
 from optixstuff.grids import Frame, PixelGrid
 from physicaloptix import ChannelLinearization, MultiChannelLinearization
 
 from tiptilt.speckle import TabulatedSpeckleField, correlated_channel_fields
+
+EPOCH = Epoch()
 
 NPIX, M_SHARED = 8, 3
 
@@ -72,6 +75,7 @@ class TestCorrelatedChannelFields:
             frequencies_hz=frequencies,
             psd=psd,
             local={"a": (channel.g_shared[:1], jnp.eye(1))},
+            epoch=EPOCH,
         )["a"]
         blue, red = field.realize(wavelength_nm=jnp.array([500.0, 1000.0])).data
         np.testing.assert_allclose(red / blue, ratio, rtol=1e-12, atol=0)
@@ -87,16 +91,20 @@ class TestCorrelatedChannelFields:
         kwargs = dict(key=jax.random.PRNGKey(1), frequencies_hz=frequencies, psd=psd)
         with pytest.raises(ValueError, match="basis kind"):
             correlated_channel_fields(
-                replace(mcl, kind=None), jnp.eye(M_SHARED), **kwargs
+                replace(mcl, kind=None),
+                jnp.eye(M_SHARED),
+                **kwargs,
+                epoch=EPOCH,
             )
         with pytest.raises(ValueError, match=r"shared covariance.*\(1, 1\).*3 modes"):
-            correlated_channel_fields(mcl, jnp.eye(1), **kwargs)
+            correlated_channel_fields(mcl, jnp.eye(1), **kwargs, epoch=EPOCH)
         with pytest.raises(ValueError, match=r"local covariance.*\(1, 1\).*2 modes"):
             correlated_channel_fields(
                 mcl,
                 jnp.eye(M_SHARED),
                 local={"a": (mcl["a"].g_shared[:2], jnp.eye(1))},
                 **kwargs,
+                epoch=EPOCH,
             )
 
     def test_shared_draw_is_identical_across_channels(self):
@@ -109,6 +117,7 @@ class TestCorrelatedChannelFields:
             key=jax.random.PRNGKey(1),
             frequencies_hz=frequencies,
             psd=psd,
+            epoch=EPOCH,
         )
         assert set(fields) == {"a", "b"}
         np.testing.assert_array_equal(
@@ -128,6 +137,7 @@ class TestCorrelatedChannelFields:
             key=jax.random.PRNGKey(1),
             frequencies_hz=frequencies,
             psd=psd,
+            epoch=EPOCH,
         )
         for name in ("a", "b"):
             assert float(fields[name].response.input_energy) == pytest.approx(
@@ -151,6 +161,7 @@ class TestCorrelatedChannelFields:
             key=jax.random.PRNGKey(7),
             frequencies_hz=frequencies,
             psd=psd,
+            epoch=EPOCH,
         )
         # Reconstruct the (shared) eps stream from the stored spectrum and
         # accumulate the empirical cross-channel field covariance.
@@ -195,6 +206,7 @@ class TestCorrelatedChannelFields:
             frequencies_hz=frequencies,
             psd=psd,
             local={name: (g_local[name], 0.5 * jnp.eye(2)) for name in ("a", "b")},
+            epoch=EPOCH,
         )
         # Shared rows identical; local rows differ (independent draws).
         amp_a = np.asarray(fields["a"].amplitudes)
@@ -215,6 +227,7 @@ class TestCorrelatedChannelFields:
             key=jax.random.PRNGKey(1),
             frequencies_hz=frequencies,
             psd=psd,
+            epoch=EPOCH,
         )
         for name in ("a", "b"):
             field = fields[name]
@@ -247,6 +260,7 @@ class TestTabulatedEpsAccessor:
             ),
             times_s=times,
             eps_table=table,
+            epoch=EPOCH,
         )
         np.testing.assert_allclose(
             np.asarray(field.coefficients(elapsed_s=0.5)),
@@ -272,6 +286,7 @@ class TestOptixstuffConformance:
             key=jax.random.PRNGKey(1),
             frequencies_hz=frequencies,
             psd=psd,
+            epoch=EPOCH,
         )
         for field in fields.values():
             assert isinstance(field, AbstractSpeckleField)

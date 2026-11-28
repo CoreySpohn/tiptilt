@@ -343,6 +343,7 @@ def correlated_drift_field(
     key,
     frequencies_hz,
     psd,
+    epoch,
     epoch_d=0.0,
 ):
     """Build a stationary speckle field with a target cross-mode covariance.
@@ -378,7 +379,11 @@ def correlated_drift_field(
         psd: Temporal power spectral density at each frequency, shape ``(f,)``
             (nonnegative, positive total; only its shape matters, it is
             renormalized).
-        epoch_d: Days from the scene epoch mapping to ``time_s = 0``. Default 0.0.
+        epoch: Day zero of the field's clock, an ``Epoch``. Pass the scene
+            epoch that ``epoch_d`` was measured from.
+        epoch_d: Days from ``epoch`` mapping to ``time_s = 0``. Default 0.0. The
+            renderer passes days on ``epoch`` obtained from the event with
+            ``Exposure.on_epoch``.
 
     Returns:
         A physicaloptix ``AnalyticSpeckleField``.
@@ -412,6 +417,7 @@ def correlated_drift_field(
         amplitudes=amplitudes,
         frequencies_hz=frequencies,
         phases=phases,
+        epoch=epoch,
         epoch_d=epoch_d,
     )
 
@@ -421,6 +427,7 @@ def grouped_drift_field(
     groups,
     *,
     key,
+    epoch,
     epoch_d=0.0,
 ):
     """Stationary field whose mode BLOCKS drift on different timescales.
@@ -447,7 +454,11 @@ def grouped_drift_field(
             block needs the same NUMBER of frequencies (they stack into one
             ``(m, f)`` array) but the grids and PSD shapes may differ.
         key: A JAX PRNG key freezing the drawn realization.
-        epoch_d: Days from the scene epoch mapping to ``time_s = 0``. Default 0.0.
+        epoch: Day zero of the field's clock, an ``Epoch``. Pass the scene
+            epoch that ``epoch_d`` was measured from.
+        epoch_d: Days from ``epoch`` mapping to ``time_s = 0``. Default 0.0. The
+            renderer passes days on ``epoch`` obtained from the event with
+            ``Exposure.on_epoch``.
 
     Returns:
         A physicaloptix ``AnalyticSpeckleField`` over all blocks' modes. Its
@@ -499,6 +510,7 @@ def grouped_drift_field(
         amplitudes=amplitudes,
         frequencies_hz=_stored_frequencies(frequencies),
         phases=phases,
+        epoch=epoch,
         epoch_d=epoch_d,
     )
 
@@ -511,6 +523,7 @@ def correlated_channel_fields(
     frequencies_hz,
     psd,
     local=None,
+    epoch,
     epoch_d=0.0,
 ):
     """Correlated per-channel speckle fields from one shared-mode draw.
@@ -542,7 +555,11 @@ def correlated_channel_fields(
             covariance_local_nm2)`` -- that channel's independent
             non-common-path block. Its modes must follow the same wavelength law
             as the shared modes, given by ``mcl.kind``.
-        epoch_d: Days from the scene epoch mapping to ``time_s = 0``. Default 0.0.
+        epoch: Day zero of the field's clock, an ``Epoch``. Pass the scene
+            epoch that ``epoch_d`` was measured from.
+        epoch_d: Days from ``epoch`` mapping to ``time_s = 0``. Default 0.0. The
+            renderer passes days on ``epoch`` obtained from the event with
+            ``Exposure.on_epoch``.
 
     Returns:
         A dict mapping each channel name to an ``AnalyticSpeckleField``.
@@ -601,6 +618,7 @@ def correlated_channel_fields(
             amplitudes=amplitudes,
             frequencies_hz=frequencies,
             phases=phases,
+            epoch=epoch,
             epoch_d=epoch_d,
         )
     return fields
@@ -619,16 +637,18 @@ class TabulatedSpeckleField(LinearSpeckleField):
     _clock: _TableClock
     eps_table: Array
 
-    def __init__(self, response, times_s, eps_table, *, epoch_d=0.0):
+    def __init__(self, response, times_s, eps_table, *, epoch, epoch_d=0.0):
         """Build a replay field on a clock local to the first table knot.
 
         Args:
             response: Monochromatic focal amplitudes and normalization.
             times_s: Ascending knot times in seconds since the clock origin.
             eps_table: Per-mode coefficients at each knot.
-            epoch_d: Scene days corresponding to zero elapsed seconds.
+            epoch: Day zero of the field's clock, an ``Epoch``.
+            epoch_d: Days from ``epoch`` corresponding to zero elapsed seconds.
         """
         self.response = response
+        self.epoch = epoch
         self.epoch_d = epoch_d
         self.eps_table = as_float_leaf(eps_table)
         self._clock = _TableClock(times_s, self.eps_table)

@@ -5,6 +5,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from hwoutils.epoch import Epoch
 from optixstuff import FocalResponse
 from optixstuff.grids import Frame, PixelGrid
 from physicaloptix import (
@@ -28,6 +29,8 @@ from tiptilt.hwo_sim import HwoSimSpeckleField
 from tiptilt.multichannel import FeedForwardController
 from tiptilt.sensing import KalmanEstimator, OracleEstimator
 from tiptilt.speckle import TabulatedSpeckleField
+
+EPOCH = Epoch()
 
 WL = 500.0
 _KS = [(3, 1), (3, 0), (3, 2), (2, 1), (4, 1), (3, -1)]
@@ -283,6 +286,7 @@ def _hwo_sim_field(cast, sinusoid=False):
         epoch_d=60000.5,
         contrast_to_flux_fraction=cast(7e-3),
         **drift,
+        epoch=EPOCH,
     )
 
 
@@ -297,7 +301,10 @@ def _tabulated_field(cast):
         wavelength_law="opd",
     )
     return TabulatedSpeckleField(
-        response, cast([0.0, 10.0, 20.0]), cast(np.zeros((3, 2)))
+        response,
+        cast([0.0, 10.0, 20.0]),
+        cast(np.zeros((3, 2))),
+        epoch=EPOCH,
     )
 
 

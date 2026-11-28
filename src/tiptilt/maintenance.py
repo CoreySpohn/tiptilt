@@ -288,6 +288,7 @@ def maintained_residual_field(
     dt_s,
     gain,
     regularization,
+    epoch,
     epoch_d=0.0,
     **maintain_kwargs,
 ):
@@ -326,7 +327,11 @@ def maintained_residual_field(
         dt_s: Seconds per frame.
         gain: Loop gain (0 = the open-loop reference field).
         regularization: Tikhonov term of the default EFC controller.
-        epoch_d: Days from the scene epoch mapping to ``time_s = 0``. Default 0.0.
+        epoch: Day zero of the field's clock, an ``Epoch``. Pass the scene
+            epoch that ``epoch_d`` was measured from.
+        epoch_d: Days from ``epoch`` mapping to ``time_s = 0``. Default 0.0. The
+            renderer passes days on ``epoch`` obtained from the event with
+            ``Exposure.on_epoch``.
         **maintain_kwargs: Forwarded to :func:`maintain_dark_hole`
             (``command0``, ``estimator``, ``probes``, ``detector``, ...).
 
@@ -394,5 +399,7 @@ def maintained_residual_field(
         output.grid.frame.reference_wavelength_nm,
         wavelength_law="opd",
     )
-    field = TabulatedSpeckleField(response, times_s, eps_table, epoch_d=epoch_d)
+    field = TabulatedSpeckleField(
+        response, times_s, eps_table, epoch=epoch, epoch_d=epoch_d
+    )
     return field, history

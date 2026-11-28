@@ -14,6 +14,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from hwoutils.epoch import Epoch
 from hwoutils.numerics import roundoff
 from hwoutils.testing import assert_precision_closed
 from optixstuff import FocalResponse
@@ -30,6 +31,8 @@ from tiptilt.speckle import (
     ou_trajectory,
     random_walk_trajectory,
 )
+
+EPOCH = Epoch()
 
 N_ENS = 8000
 
@@ -671,6 +674,7 @@ class TestFeedsATabulatedField:
             ),
             times,
             eps_table,
+            epoch=EPOCH,
         )
         early = field.realize(wavelength_nm=500.0, elapsed_s=0.0).data
         late = field.realize(wavelength_nm=500.0, elapsed_s=3000.0).data
@@ -887,6 +891,7 @@ class TestExposureAveragingOnARealField:
             ),
             times,
             eps_table,
+            epoch=EPOCH,
         )
 
     def test_matches_the_hand_averaged_midpoints(self):
