@@ -50,7 +50,7 @@ import numpy as np
 from hwoutils.interpolation import interp_linear
 from hwoutils.leaves import as_float_leaf, is_traced
 from hwoutils.numerics import COARSEST, eps
-from hwoutils.precision import like, require_float64
+from hwoutils.precision import host_build, like, require_float64
 from jaxtyping import Array
 from optixstuff import FocalResponse, LinearSpeckleField
 from optixstuff.spectral import trapezoid_weights
@@ -92,11 +92,11 @@ def _line_powers(frequencies_hz, psd):
     # A singleton is a discrete line power, not a finite-span PSD integral.
     if f.size > 1:
         # The static quadrature determines both the draw weights and N_eff.
-        with (
-            jax.ensure_compile_time_eval(),
-            jax.enable_x64(),  # precision-ok: concrete host frequency quadrature
-        ):
-            df = np.asarray(trapezoid_weights(f))
+        def widths(grid):
+            with jax.ensure_compile_time_eval():
+                return np.asarray(trapezoid_weights(grid))
+
+        df = host_build(widths, f, dtype=np.float64, what="the line quadrature")
         power = power * df
     if float(power.sum()) <= 0.0:
         raise ValueError("psd must have positive total power")
