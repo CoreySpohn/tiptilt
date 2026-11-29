@@ -96,7 +96,7 @@ def _line_powers(frequencies_hz, psd):
             with jax.ensure_compile_time_eval():
                 return np.asarray(trapezoid_weights(grid))
 
-        df = host_build(widths, f, dtype=np.float64, what="the line quadrature")
+        df = host_build(widths, f, what="the line quadrature")
         power = power * df
     if float(power.sum()) <= 0.0:
         raise ValueError("psd must have positive total power")
