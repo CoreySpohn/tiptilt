@@ -640,8 +640,8 @@ def test_tabulated_time_is_conditioned_before_narrowing(hwo_sim, host_knots, pre
             wavelengths_nm=[500.0],
             grid=PixelGrid.focal(1, 0.25, Frame(500.0, 1.0, "circumscribed")),
             contrast_to_flux_fraction=1.0,
-            drift_time_s=knots,
-            drift_coefficients=jnp.asarray([[[0.0]], [[1.0]]], dtype=jnp.float32),
+            drift_time_s=knots if host_knots else knots.astype(precision),
+            drift_coefficients=jnp.asarray([[[0.0]], [[1.0]]], dtype=precision),
             epoch=EPOCH,
         )
     else:

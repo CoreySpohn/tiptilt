@@ -102,15 +102,26 @@ def test_controller_steps_require_float64(refuses, model, scenario):
     field = scenario.params["input_field"]
     estimate = jnp.ones(1, dtype=complex)
     response = jnp.concatenate((model.g_dz.real, model.g_dz.imag))
-    efc = tt.EFCController(response.T, model.stack_weights, 0.5)
-    pred = tt.PredictiveController(efc, estimate, 0.5, jnp.asarray(False))
+    narrow = response.dtype
+
+    def leaf(x):
+        return jnp.asarray(x, dtype=narrow)
+
+    efc = tt.EFCController(response.T, model.stack_weights, leaf(0.5))
+    start = estimate.astype(jnp.result_type(narrow, 1j))
+    pred = tt.PredictiveController(efc, start, leaf(0.5), jnp.asarray(False))
     stroke = tt.StrokeMinController(
-        response, response.T @ response, model, jnp.ones(1), 0.1, 0.5
+        response,
+        response.T @ response,
+        model,
+        jnp.ones(1, narrow),
+        leaf(0.1),
+        leaf(0.5),
     )
     free = tt.MatrixFreeEFCController(
-        model, field, model.operating_point, 0.5, 0.1, 4, 1e-6
+        model, field, model.operating_point, leaf(0.5), 0.1, 4, 1e-6
     )
-    feed = tt.FeedForwardController(response.T, 0.5)
+    feed = tt.FeedForwardController(response.T, leaf(0.5))
     for controller in (efc, pred, stroke, free, feed):
         refuses(controller.command_delta, estimate)
     refuses(free.relinearize, model.operating_point)
