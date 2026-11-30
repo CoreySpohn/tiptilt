@@ -1,4 +1,4 @@
-# Moving from 2.x
+# Moving from 2.0 to 3.0
 
 tiptilt 3.0 gives every speckle field its own epoch and replays a residual through the
 `optixstuff.Observatory` renderer.
@@ -16,10 +16,10 @@ tiptilt 3.0 gives every speckle field its own epoch and replays a residual throu
 ## Before and after
 
 ```text
-# 2.x
+# 2.0
 field = correlated_drift_field(...)
 
-# 3.x
+# 3.0
 field = correlated_drift_field(..., epoch=scene.epoch)
 ```
 
