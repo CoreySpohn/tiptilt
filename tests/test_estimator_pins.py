@@ -9,10 +9,13 @@ dig). The loops are deterministic, so the only freedom is the XLA reduction
 order of the dark-zone sums and the least-squares solves.
 
 Bound: ``ulps(N_ULPS, peak)`` with ``peak`` the largest contrast of the
-history. The references were made on the Mac CPU build, where a rerun matches
-them exactly; ``N_ULPS`` is a stated allowance for the reduction order of
-another XLA build (the Linux runner), to be tightened to four times the
-larger observed maximum once a runner log gives one.
+history, for the oracle and pairwise paths. The references were made on the Mac
+CPU build, where a rerun matches them exactly; ``N_ULPS`` is a stated allowance
+for the reduction order of another XLA build (the Linux runner). The Kalman
+update amplifies that round-off: on the Linux runner the dig history moved by
+1.4e-7 relative by its fourth step, so the Kalman paths are held to
+``KALMAN_RTOL``, four times that measurement. Every key is checked before the
+test fails, and the failure lists each key with its largest relative change.
 
 Regenerate with ``TIPTILT_REGEN_GOLDEN=1``.
 """
@@ -31,6 +34,7 @@ from tiptilt.testbed import dig_from_cold, hold_against_drift, run
 
 GOLDEN = Path(__file__).parent / "data" / "estimator_histories.npz"
 N_ULPS = 64
+KALMAN_RTOL = 6e-7  # tol: algorithm, 4x the Linux-vs-macOS Kalman drift
 
 pytestmark = pytest.mark.float64_only(reason="wavefront control")
 
@@ -91,13 +95,19 @@ def test_driver_histories_match_stored_references():
         np.savez(GOLDEN, **got)
     stored = np.load(GOLDEN)
     assert set(stored.files) == set(got)
+    off = {}
     for key, value in got.items():
         reference = stored[key]
         assert value.shape == reference.shape, key
-        peak = np.max(np.abs(reference))
-        np.testing.assert_allclose(
-            value, reference, rtol=0, atol=float(ulps(N_ULPS, peak)), err_msg=key
-        )
+        peak = float(np.max(np.abs(reference)))
+        if "kalman" in key:
+            bound = KALMAN_RTOL * peak
+        else:
+            bound = float(ulps(N_ULPS, peak))
+        worst = float(np.max(np.abs(value - reference)))
+        if worst > bound:
+            off[key] = worst / peak
+    assert not off, f"relative change of the peak, by key: {off}"
     # the references must not be trivially flat
     assert float(jnp.min(jnp.asarray(stored["close_oracle"]))) < float(
         stored["close_oracle"][0]
