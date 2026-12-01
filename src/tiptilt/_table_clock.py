@@ -4,7 +4,7 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
-from hwoutils.leaves import as_float_leaf, canonical, is_traced
+from hwoutils.leaves import as_float_leaf, canonical, is_concrete, is_traced
 from hwoutils.precision import like
 from jaxtyping import Array
 
@@ -34,7 +34,7 @@ class _TableClock(eqx.Module):
         if len(shape) != 1 or not shape[0]:
             raise ValueError("table times must be a nonempty 1D array")
         message = "table times must be finite and ascending at table precision"
-        if any(is_traced(x) for x in jax.tree.leaves(times_s)):
+        if not is_concrete(times_s):
             times = as_float_leaf(times_s)
             self._host_origin_s = None
             self._traced_origin_s = times[0]

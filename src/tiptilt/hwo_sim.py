@@ -45,7 +45,7 @@ import numpy as np
 from astropy.io import fits
 from hwoutils.epoch import Epoch
 from hwoutils.interpolation import interp_linear
-from hwoutils.leaves import as_bulk_leaf, as_float_leaf, is_traced
+from hwoutils.leaves import as_bulk_leaf, as_float_leaf, is_concrete, is_traced
 from hwoutils.numerics import COARSEST, is_uniform
 from hwoutils.precision import like
 from jax.typing import ArrayLike
@@ -70,7 +70,7 @@ def _checked_field_table(value, name):
         ValueError: If a component is nonfinite or fails checked narrowing.
     """
     message = f"{name} field components must be finite"
-    if any(is_traced(x) for x in jax.tree.leaves(value)):
+    if not is_concrete(value):
         storage = as_bulk_leaf(value)
         return eqx.error_if(storage, ~jnp.all(jnp.isfinite(storage)), message)
     with jax.ensure_compile_time_eval():
