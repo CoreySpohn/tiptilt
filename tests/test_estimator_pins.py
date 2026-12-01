@@ -15,19 +15,18 @@ for the reduction order of another XLA build (the Linux runner). The Kalman
 update amplifies that round-off: on the Linux runner the dig history moved by
 1.4e-7 relative by its fourth step, so the Kalman paths are held to
 ``KALMAN_RTOL``, four times that measurement. Every key is checked before the
-test fails, and the failure lists each key with its largest relative change.
+test fails, and the failure lists each key with its worst difference.
 
 Regenerate with ``TIPTILT_REGEN_GOLDEN=1``.
 """
 
-import os
 from pathlib import Path
 from types import SimpleNamespace
 
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from hwoutils.testing import ulps
+from hwoutils.testing import PeakRtol, PeakUlps, stored_reference
 
 from tiptilt.control import close_dark_hole
 from tiptilt.maintenance import maintain_dark_hole
@@ -88,27 +87,15 @@ def _histories():
     return out
 
 
+def _bound(key):
+    return PeakRtol(KALMAN_RTOL) if "kalman" in key else PeakUlps(N_ULPS)
+
+
 def test_driver_histories_match_stored_references():
     """Fails if any driver's estimator path changes its contrast history."""
     got = _histories()
-    if os.environ.get("TIPTILT_REGEN_GOLDEN") == "1":
-        GOLDEN.parent.mkdir(exist_ok=True)
-        np.savez(GOLDEN, **got)
+    stored_reference(GOLDEN, None, got, _bound, "TIPTILT_REGEN_GOLDEN")
     stored = np.load(GOLDEN)
-    assert set(stored.files) == set(got)
-    off = {}
-    for key, value in got.items():
-        reference = stored[key]
-        assert value.shape == reference.shape, key
-        peak = float(np.max(np.abs(reference)))
-        if "kalman" in key:
-            bound = KALMAN_RTOL * peak
-        else:
-            bound = float(ulps(N_ULPS, peak))
-        worst = float(np.max(np.abs(value - reference)))
-        if worst > bound:
-            off[key] = worst / peak
-    assert not off, f"relative change of the peak, by key: {off}"
     # the references must not be trivially flat
     assert float(jnp.min(jnp.asarray(stored["close_oracle"]))) < float(
         stored["close_oracle"][0]
