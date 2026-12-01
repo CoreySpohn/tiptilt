@@ -29,7 +29,7 @@ from hwoutils.precision import like, require_float64
 from jaxtyping import Array
 from physicaloptix import PhaseScreen
 
-from tiptilt.sensing import make_estimator
+from tiptilt.sensing import check_estimator, make_estimator
 
 
 def as_indices(dm_indices):
@@ -735,6 +735,7 @@ def close_dark_hole(
         pixel_weights,
     )
     indices = as_indices(dm_indices)
+    check_estimator(estimator, probes)
     estimated = estimator in ("pairwise", "kalman")
     if jacobian not in ("dense", "matrix-free"):
         raise ValueError(f"jacobian must be 'dense' or 'matrix-free', got {jacobian!r}")

@@ -32,7 +32,7 @@ from optixstuff.spectral import Quadrature
 from physicaloptix import PhaseScreen
 
 from tiptilt.control import DarkZoneModel, EFCController, as_indices
-from tiptilt.sensing import make_estimator
+from tiptilt.sensing import check_estimator, make_estimator
 from tiptilt.speckle import TabulatedSpeckleField
 
 
@@ -183,6 +183,7 @@ def maintain_dark_hole(
             f"drift_stage {drift_stage} is not a PhaseScreen; got "
             f"{type(path.stages[drift_stage].op).__name__}"
         )
+    check_estimator(estimator, probes)
     estimated = estimator in ("pairwise", "kalman")
     indices = as_indices(dm_indices)
     jacobian_field = (

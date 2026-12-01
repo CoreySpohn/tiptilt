@@ -102,3 +102,59 @@ def test_driver_histories_match_stored_references():
     assert float(jnp.min(jnp.asarray(stored["close_oracle"]))) < float(
         stored["close_oracle"][0]
     )
+
+
+@pytest.mark.parametrize("driver", ["close", "maintain"])
+@pytest.mark.parametrize(
+    ("estimator", "message"),
+    [("typo", "estimator must be"), ("pairwise", "requires probes")],
+)
+def test_bad_estimator_is_refused_before_the_model_build(
+    monkeypatch, driver, estimator, message
+):
+    """Fails if an estimator typo or missing probes costs a Jacobian build."""
+
+    if driver == "close":
+        p = dig_from_cold(n_steps=2).params
+        call = lambda: close_dark_hole(  # noqa: E731
+            p["path"],
+            p["input_field"],
+            p["dm_indices"],
+            p["mask"],
+            n_steps=2,
+            gain=p["gain"],
+            regularization=p["regularization"],
+            estimator=estimator,
+        )
+    else:
+        q = hold_against_drift(n_steps=2).params
+        call = lambda: maintain_dark_hole(  # noqa: E731
+            q["path"],
+            q["input_field"],
+            q["dm_indices"],
+            q["mask"],
+            drift=q["drift"],
+            drift_stage=q["drift_stage"],
+            n_steps=2,
+            dt_s=q["dt_s"],
+            gain=q["gain"],
+            regularization=q["regularization"],
+            command0=q["command0"],
+            estimator=estimator,
+        )
+
+    def fail(*args, **kw):
+        raise AssertionError("DarkZoneModel.build was called")
+
+    monkeypatch.setattr("tiptilt.control.DarkZoneModel.build", fail)
+    monkeypatch.setattr("tiptilt.maintenance.DarkZoneModel.build", fail)
+    with pytest.raises(ValueError, match=message):
+        call()
+
+
+def test_testbed_pairwise_without_probes_raises_value_error():
+    """Fails if a missing probe set surfaces as a KeyError."""
+    scenario = dig_from_cold(n_steps=2)
+    del scenario.params["probes"]
+    with pytest.raises(ValueError, match="requires probes"):
+        run(scenario, "pairwise-efc")

@@ -596,6 +596,27 @@ class KalmanEstimator(AbstractEstimator):
         return new_self, new_filter.field
 
 
+def check_estimator(kind, probes):
+    """Refuse an unknown estimator name or an estimated kind without probes.
+
+    Cheap, so a loop driver can call it before building its dark-zone model.
+
+    Args:
+        kind: ``"oracle"``, ``"pairwise"`` or ``"kalman"``.
+        probes: Probe command vectors, or ``None``.
+
+    Raises:
+        ValueError: If ``kind`` is unknown or an estimated kind has no
+            ``probes``.
+    """
+    if kind not in ("oracle", "pairwise", "kalman"):
+        raise ValueError(
+            f"estimator must be 'oracle', 'pairwise', or 'kalman', got {kind!r}"
+        )
+    if kind != "oracle" and probes is None:
+        raise ValueError(f"estimator={kind!r} requires probes")
+
+
 def make_estimator(
     kind,
     dz_model,
@@ -634,14 +655,9 @@ def make_estimator(
         ValueError: If ``kind`` is unknown or an estimated kind has no
             ``probes``.
     """
-    if kind not in ("oracle", "pairwise", "kalman"):
-        raise ValueError(
-            f"estimator must be 'oracle', 'pairwise', or 'kalman', got {kind!r}"
-        )
+    check_estimator(kind, probes)
     if kind == "oracle":
         return OracleEstimator(input_field=input_field)
-    if probes is None:
-        raise ValueError(f"estimator={kind!r} requires probes")
     if probe_dm is None:
         probe_dm = dz_model.indices[0]
     if model_field is None:
