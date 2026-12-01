@@ -29,7 +29,12 @@ from hwoutils.precision import like, require_float64
 from jaxtyping import Array
 from physicaloptix import PhaseScreen
 
-from tiptilt.sensing import KalmanEstimator, PairwiseEstimator
+from tiptilt.sensing import make_estimator
+
+
+def as_indices(dm_indices):
+    """Normalize one stage index or a sequence of them to a tuple."""
+    return (dm_indices,) if isinstance(dm_indices, int) else tuple(dm_indices)
 
 
 class DarkZoneModel(eqx.Module):
@@ -167,7 +172,7 @@ class DarkZoneModel(eqx.Module):
         require_float64(
             "DarkZoneModel.build", path, jacobian_field, operating_point, pixel_weights
         )
-        indices = (dm_indices,) if isinstance(dm_indices, int) else tuple(dm_indices)
+        indices = as_indices(dm_indices)
         for i in indices:
             stage_op = path.stages[i].op
             if not isinstance(stage_op, PhaseScreen):
@@ -683,12 +688,14 @@ def close_dark_hole(
         gain: Loop gain (the fraction of the computed correction applied).
         regularization: Positive Tikhonov regularization for the control-matrix
             inverse.
-        estimator: ``"oracle"`` (read the true field) or ``"pairwise"`` (estimate
-            it by probing).
-        model_field: Design entrance field (no aberration) for the ``"pairwise"``
+        estimator: ``"oracle"`` (read the true field), ``"pairwise"`` (estimate
+            it by probing, a full probe set every step) or ``"kalman"``
+            (recursive, one probe pair per step).
+        model_field: Design entrance field (no aberration) for the estimated
             control Jacobian and probe model; defaults to ``input_field``.
         probes: Probe command vectors for the probe deformable mirror (required
-            for ``"pairwise"``; see :func:`tiptilt.sensing.probe_set`).
+            for ``"pairwise"`` and ``"kalman"``; see
+            :func:`tiptilt.sensing.probe_set`).
         probe_dm: Stage index of the probe deformable mirror; defaults to the
             first of ``dm_indices``.
         detector: Optional ``callable(image, key) -> image`` applying measurement
@@ -727,17 +734,8 @@ def close_dark_hole(
         regularization,
         pixel_weights,
     )
-    indices = (dm_indices,) if isinstance(dm_indices, int) else tuple(dm_indices)
-    if estimator not in ("oracle", "pairwise", "kalman"):
-        raise ValueError(
-            f"estimator must be 'oracle', 'pairwise', or 'kalman', got {estimator!r}"
-        )
+    indices = as_indices(dm_indices)
     estimated = estimator in ("pairwise", "kalman")
-    if estimated:
-        if probes is None:
-            raise ValueError(f"estimator={estimator!r} requires probes")
-        if probe_dm is None:
-            probe_dm = indices[0]
     if jacobian not in ("dense", "matrix-free"):
         raise ValueError(f"jacobian must be 'dense' or 'matrix-free', got {jacobian!r}")
     matrix_free = jacobian == "matrix-free"
@@ -755,6 +753,16 @@ def close_dark_hole(
         jacobian_field=jacobian_field,
         pixel_weights=pixel_weights,
         materialize_jacobian=not matrix_free,
+    )
+    sensor = make_estimator(
+        estimator,
+        dz_model,
+        input_field=input_field,
+        model_field=model_field,
+        probes=probes,
+        probe_dm=probe_dm,
+        detector=detector,
+        regularization=regularization,
     )
     if matrix_free:
         controller = MatrixFreeEFCController.build(
@@ -795,25 +803,6 @@ def close_dark_hole(
             if key is not None
             else [None] * n_steps
         )
-        model = input_field if model_field is None else model_field
-        if estimator == "pairwise":
-            sensor = PairwiseEstimator(
-                input_field=input_field,
-                model_field=model,
-                probes=tuple(probes),
-                probe_dm=probe_dm,
-                detector=detector,
-                regularization=regularization,
-            )
-        else:
-            sensor = KalmanEstimator.build(
-                dz_model,
-                input_field=input_field,
-                model_field=model,
-                probes=tuple(probes),
-                probe_dm=probe_dm,
-                detector=detector,
-            )
         command = jnp.zeros(dz_model.n_total)
         history = []
         for i in range(n_steps):

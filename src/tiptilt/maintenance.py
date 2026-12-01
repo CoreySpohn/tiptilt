@@ -31,8 +31,8 @@ from optixstuff import FocalResponse, FramePlan, Rates
 from optixstuff.spectral import Quadrature
 from physicaloptix import PhaseScreen
 
-from tiptilt.control import DarkZoneModel, EFCController
-from tiptilt.sensing import KalmanEstimator, OracleEstimator, PairwiseEstimator
+from tiptilt.control import DarkZoneModel, EFCController, as_indices
+from tiptilt.sensing import make_estimator
 from tiptilt.speckle import TabulatedSpeckleField
 
 
@@ -183,17 +183,8 @@ def maintain_dark_hole(
             f"drift_stage {drift_stage} is not a PhaseScreen; got "
             f"{type(path.stages[drift_stage].op).__name__}"
         )
-    if estimator not in ("oracle", "pairwise", "kalman"):
-        raise ValueError(
-            f"estimator must be 'oracle', 'pairwise', or 'kalman', got {estimator!r}"
-        )
     estimated = estimator in ("pairwise", "kalman")
-    if estimated and probes is None:
-        raise ValueError(f"estimator={estimator!r} requires probes")
-
-    indices = (dm_indices,) if isinstance(dm_indices, int) else tuple(dm_indices)
-    if estimated and probe_dm is None:
-        probe_dm = indices[0]
+    indices = as_indices(dm_indices)
     jacobian_field = (
         model_field if (estimated and model_field is not None) else input_field
     )
@@ -215,29 +206,18 @@ def maintain_dark_hole(
             dz_model, gain=gain, regularization=regularization
         )
 
-    model = input_field if model_field is None else model_field
-    if estimator == "pairwise":
-        sensor = PairwiseEstimator(
-            input_field=input_field,
-            model_field=model,
-            probes=tuple(probes),
-            probe_dm=probe_dm,
-            detector=detector,
-            regularization=regularization,
-        )
-    elif estimator == "kalman":
-        sensor = KalmanEstimator.build(
-            dz_model,
-            input_field=input_field,
-            model_field=model,
-            probes=tuple(probes),
-            probe_dm=probe_dm,
-            detector=detector,
-            process_noise=process_noise,
-            measurement_noise=measurement_noise,
-        )
-    else:
-        sensor = OracleEstimator(input_field=input_field)
+    sensor = make_estimator(
+        estimator,
+        dz_model,
+        input_field=input_field,
+        model_field=model_field,
+        probes=probes,
+        probe_dm=probe_dm,
+        detector=detector,
+        regularization=regularization,
+        process_noise=process_noise,
+        measurement_noise=measurement_noise,
+    )
 
     keys = list(jax.random.split(key, n_steps)) if key is not None else [None] * n_steps
 
@@ -355,7 +335,7 @@ def maintained_residual_field(
         start_time_d=epoch_d,
         **maintain_kwargs,
     )
-    indices = (dm_indices,) if isinstance(dm_indices, int) else tuple(dm_indices)
+    indices = as_indices(dm_indices)
     command0 = trajectory[0]
     dz_model = DarkZoneModel.build(
         path,

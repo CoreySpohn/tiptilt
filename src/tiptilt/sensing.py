@@ -594,3 +594,74 @@ class KalmanEstimator(AbstractEstimator):
             (new_filter, self.step_index + 1, command),
         )
         return new_self, new_filter.field
+
+
+def make_estimator(
+    kind,
+    dz_model,
+    *,
+    input_field,
+    model_field=None,
+    probes=None,
+    probe_dm=None,
+    detector=None,
+    regularization=0.0,
+    process_noise=1e-12,
+    measurement_noise=1e-16,
+):
+    """Build the estimator a loop driver names by string.
+
+    Args:
+        kind: ``"oracle"``, ``"pairwise"`` or ``"kalman"``.
+        dz_model: The loop's ``DarkZoneModel`` (sizes the Kalman filter and
+            names the default probe mirror).
+        input_field: The true entrance field.
+        model_field: The design entrance field for the probe model; defaults
+            to ``input_field``.
+        probes: Probe command vectors; required for ``"pairwise"`` and
+            ``"kalman"``.
+        probe_dm: Stage index of the probe mirror; defaults to the first of
+            the model's mirrors.
+        detector: Optional noise model ``callable(image, key) -> image``.
+        regularization: Tikhonov term of the pairwise solve.
+        process_noise: Kalman process-noise variance.
+        measurement_noise: Kalman measurement-noise variance.
+
+    Returns:
+        An ``OracleEstimator``, ``PairwiseEstimator`` or ``KalmanEstimator``.
+
+    Raises:
+        ValueError: If ``kind`` is unknown or an estimated kind has no
+            ``probes``.
+    """
+    if kind not in ("oracle", "pairwise", "kalman"):
+        raise ValueError(
+            f"estimator must be 'oracle', 'pairwise', or 'kalman', got {kind!r}"
+        )
+    if kind == "oracle":
+        return OracleEstimator(input_field=input_field)
+    if probes is None:
+        raise ValueError(f"estimator={kind!r} requires probes")
+    if probe_dm is None:
+        probe_dm = dz_model.indices[0]
+    if model_field is None:
+        model_field = input_field
+    if kind == "pairwise":
+        return PairwiseEstimator(
+            input_field=input_field,
+            model_field=model_field,
+            probes=tuple(probes),
+            probe_dm=probe_dm,
+            detector=detector,
+            regularization=regularization,
+        )
+    return KalmanEstimator.build(
+        dz_model,
+        input_field=input_field,
+        model_field=model_field,
+        probes=tuple(probes),
+        probe_dm=probe_dm,
+        detector=detector,
+        process_noise=process_noise,
+        measurement_noise=measurement_noise,
+    )

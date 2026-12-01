@@ -53,12 +53,7 @@ from tiptilt.control import (
 from tiptilt.lowfs import run_pointing_loop
 from tiptilt.maintenance import maintain_dark_hole
 from tiptilt.multichannel import run_multichannel
-from tiptilt.sensing import (
-    KalmanEstimator,
-    OracleEstimator,
-    PairwiseEstimator,
-    probe_set,
-)
+from tiptilt.sensing import make_estimator, probe_set
 
 WL = 500.0
 DIAM_M = 0.02
@@ -138,41 +133,23 @@ def compute_metrics(history, command, *, stroke_cap_nm=None):
 # Algorithms: name -> (estimator builder, controller builder) on the seams.
 
 
-def _oracle(scenario, model):
-    del scenario, model
-    return lambda p: OracleEstimator(input_field=p["input_field"])
+def _estimator(kind):
+    """The estimator entry for one kind: ``(scenario, model) -> params -> sensor``."""
 
-
-def _pairwise(scenario, model):
-    del model
-
-    def build(p):
-        return PairwiseEstimator(
-            input_field=p["input_field"],
-            model_field=p.get("model_field") or p["input_field"],
-            probes=tuple(p["probes"]),
-            probe_dm=p["probe_dm"],
-            detector=p.get("detector"),
-            regularization=p["regularization"],
-        )
-
-    return build
-
-
-def _kalman(scenario, model):
-    del scenario
-
-    def build(p):
-        return KalmanEstimator.build(
+    def entry(scenario, model):
+        del scenario
+        return lambda p: make_estimator(
+            kind,
             model,
             input_field=p["input_field"],
-            model_field=p.get("model_field") or p["input_field"],
-            probes=tuple(p["probes"]),
-            probe_dm=p["probe_dm"],
+            model_field=p.get("model_field"),
+            probes=p.get("probes"),
+            probe_dm=p.get("probe_dm"),
             detector=p.get("detector"),
+            regularization=p.get("regularization", 0.0),
         )
 
-    return build
+    return entry
 
 
 _DIG = ("dig",)
@@ -185,31 +162,31 @@ _ALL = ("dig", "maintain", "multichannel", "pointing")
 # entries they cannot honor are refused rather than run under another name.
 ALGORITHMS = {
     "oracle-efc": {
-        "estimator": _oracle,
+        "estimator": _estimator("oracle"),
         "controller": "efc",
         "gain": None,
         "regimes": ("dig", "maintain"),
     },
     "pairwise-efc": {
-        "estimator": _pairwise,
+        "estimator": _estimator("pairwise"),
         "controller": "efc",
         "gain": None,
         "regimes": _DIG,
     },
     "kalman-efc": {
-        "estimator": _kalman,
+        "estimator": _estimator("kalman"),
         "controller": "efc",
         "gain": None,
         "regimes": _DIG,
     },
     "oracle-strokemin": {
-        "estimator": _oracle,
+        "estimator": _estimator("oracle"),
         "controller": "strokemin",
         "gain": None,
         "regimes": _DIG,
     },
     "oracle-predictive": {
-        "estimator": _oracle,
+        "estimator": _estimator("oracle"),
         "controller": "predictive",
         "gain": None,
         "regimes": _DIG,
@@ -227,7 +204,7 @@ ALGORITHMS = {
         "regimes": ("pointing",),
     },
     "open-loop": {
-        "estimator": _oracle,
+        "estimator": _estimator("oracle"),
         "controller": "efc",
         "gain": 0.0,
         "regimes": _ALL,
