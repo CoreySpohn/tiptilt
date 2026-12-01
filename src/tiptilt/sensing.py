@@ -632,6 +632,12 @@ def make_estimator(
 ):
     """Build the estimator a loop driver names by string.
 
+    The optional keys default as follows: ``probe_dm`` to the first of the
+    model's mirrors, ``model_field`` to ``input_field`` and ``regularization``
+    to 0.0. The testbed's estimator entries pass a missing scenario key as
+    ``None`` or 0.0 and so inherit the same defaults; a missing ``probes`` for
+    an estimated kind raises ``ValueError``.
+
     Args:
         kind: ``"oracle"``, ``"pairwise"`` or ``"kalman"``.
         dz_model: The loop's ``DarkZoneModel`` (sizes the Kalman filter and

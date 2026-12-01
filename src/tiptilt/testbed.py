@@ -158,6 +158,11 @@ _ALL = ("dig", "maintain", "multichannel", "pointing")
 # ``regimes`` names the regimes whose runner honors the entry's estimator and
 # controller; an entry without the key (a user registration) means ``("dig",)``.
 # The value must be a tuple of regime names; anything else raises ValueError.
+# The estimator entry reads these scenario-param keys: ``input_field`` (required),
+# ``model_field``, ``probes``, ``probe_dm``, ``detector`` and ``regularization``.
+# Missing ``probe_dm`` defaults to the dark-zone model's first mirror and missing
+# ``regularization`` to 0.0, as in ``close_dark_hole`` and ``maintain_dark_hole``;
+# a pairwise or kalman entry without ``probes`` raises ValueError.
 # The maintain, multichannel and pointing runners read only the gain, so the
 # entries they cannot honor are refused rather than run under another name.
 ALGORITHMS = {

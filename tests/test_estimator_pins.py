@@ -22,6 +22,7 @@ Regenerate with ``TIPTILT_REGEN_GOLDEN=1``.
 
 import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import jax.numpy as jnp
 import numpy as np
@@ -30,7 +31,7 @@ from hwoutils.testing import ulps
 
 from tiptilt.control import close_dark_hole
 from tiptilt.maintenance import maintain_dark_hole
-from tiptilt.testbed import dig_from_cold, hold_against_drift, run
+from tiptilt.testbed import ALGORITHMS, dig_from_cold, hold_against_drift, run
 
 GOLDEN = Path(__file__).parent / "data" / "estimator_histories.npz"
 N_ULPS = 64
@@ -168,3 +169,13 @@ def test_testbed_pairwise_without_probes_raises_value_error():
     del scenario.params["probes"]
     with pytest.raises(ValueError, match="requires probes"):
         run(scenario, "pairwise-efc")
+
+
+def test_testbed_spec_without_probe_dm_probes_the_first_mirror():
+    """Fails if the testbed stops defaulting the probe mirror to the model's first."""
+    scenario = dig_from_cold(n_steps=2)
+    params = dict(scenario.params)
+    params.pop("probe_dm", None)
+    model = SimpleNamespace(indices=(7, 9))
+    estimator = ALGORITHMS["pairwise-efc"]["estimator"](scenario, model)(params)
+    assert estimator.probe_dm == 7
