@@ -13,7 +13,6 @@ real system cannot take.
 import equinox as eqx
 import jax
 import jax.numpy as jnp
-from equinox import AbstractVar
 from hwoutils.leaves import as_complex_leaf, as_float_leaf, as_leaf
 from hwoutils.precision import require_float64
 from jaxtyping import Array
@@ -44,6 +43,9 @@ def probe_set(basis, *, amplitude_nm, n_probes=3, seed=0):
 
     Returns:
         A list of ``n_probes`` command vectors (each shape ``(n_modes,)``).
+        They are stacked-command probes as they stand for a model with this
+        one mirror; for a model with several mirrors place each with
+        ``DarkZoneModel.embed_command``.
     """
     require_float64("probe_set", basis, amplitude_nm)
     if not isinstance(basis, ModeBasis) or basis.n_modes == 0:
@@ -62,18 +64,6 @@ def probe_set(basis, *, amplitude_nm, n_probes=3, seed=0):
     return probes
 
 
-def _with_command(path, dm_index, command):
-    """A copy of ``path`` with deformable-mirror ``dm_index`` set to ``command``."""
-    mirror = path.stages[dm_index].op.with_command(command)
-    return eqx.tree_at(lambda p: p.stages[dm_index].op, path, mirror)
-
-
-def _focal_field(path, field, dm_index, command):
-    """The complex focal field for a given deformable-mirror command."""
-    out, _ = _with_command(path, dm_index, command).propagate(field)
-    return out.data
-
-
 def _mask_dark_zone(data, mask):
     """Flatten a focal array over the dark zone, chromatic-stack aware.
 
@@ -82,123 +72,94 @@ def _mask_dark_zone(data, mask):
     return data[mask] if data.ndim == 2 else data[:, mask]
 
 
-def probe_measurement(
-    path,
-    input_field,
-    model_field,
-    dm_index,
-    probe,
-    dark_zone_mask,
-    *,
-    detector=None,
-    key=None,
-):
+def probe_measurement(plant, model, command, probe, *, key=None):
     """One probe's model field and measured difference image over a dark zone.
 
     Applies the probe as a positive and negative deformable-mirror pair around
-    the deformable mirror's current command, reads the two focal images off the
-    true ``input_field`` (optionally through ``detector``), and computes the
-    symmetric model probe field ``(f(+) - f(-))/2`` from ``model_field``. The
-    symmetric form cancels the even (quadratic) deformable-mirror nonlinearity,
-    matching the symmetric difference image.
+    ``command``, measures the two focal images through ``plant.intensity`` (the
+    only door to the truth, including its detector), and computes the
+    symmetric model probe field ``(f(+) - f(-))/2`` from the model's design
+    field and design path. The symmetric form cancels the even (quadratic)
+    deformable-mirror nonlinearity, matching the symmetric difference image.
+
+    Args:
+        plant: The ``Plant`` measured.
+        model: The ``DarkZoneModel`` whose design field and path give the probe
+            model and whose mask selects the dark zone.
+        command: The stacked command the probe is applied around.
+        probe: A stacked-command probe vector of length ``model.n_total``.
+        key: PRNG key for the detector, split into the two images; needed when
+            the plant has a detector.
 
     Returns:
         ``(probe_field, diff_image)``: complex model field and real ``I_+ - I_-``,
-        both flattened over ``dark_zone_mask`` to ``(n_dark,)``, or ``(nlam,
+        both flattened over the model's mask to ``(n_dark,)``, or ``(nlam,
         n_dark)`` for a chromatic field (one row per wavelength / sub-band).
     """
-    require_float64("probe_measurement", path, input_field, model_field, probe)
-    command = path.stages[dm_index].op.command
-    e_plus = _focal_field(path, input_field, dm_index, command + probe)
-    e_minus = _focal_field(path, input_field, dm_index, command - probe)
-    i_plus = jnp.abs(e_plus) ** 2
-    i_minus = jnp.abs(e_minus) ** 2
-    if detector is not None:
+    require_float64("probe_measurement", plant, model, command, probe)
+    probe = as_float_leaf(probe)
+    if probe.shape != (model.n_total,):
+        raise ValueError(
+            f"a probe is a stacked command of length {model.n_total}, got shape "
+            f"{probe.shape}; place a single mirror's probe with "
+            "DarkZoneModel.embed_command"
+        )
+    if plant.detector is None:
+        key_plus = key_minus = None
+    else:
         key_plus, key_minus = jax.random.split(key)
-        i_plus = detector(i_plus, key_plus)
-        i_minus = detector(i_minus, key_minus)
-    diff = _mask_dark_zone(i_plus - i_minus, dark_zone_mask)
-    model_plus = _focal_field(path, model_field, dm_index, command + probe)
-    model_minus = _focal_field(path, model_field, dm_index, command - probe)
-    probe_field = 0.5 * _mask_dark_zone(model_plus - model_minus, dark_zone_mask)
+    i_plus = plant.intensity(command + probe, key=key_plus)
+    i_minus = plant.intensity(command - probe, key=key_minus)
+    diff = _mask_dark_zone(i_plus - i_minus, model.mask)
+    model_plus = model.focal(command + probe)
+    model_minus = model.focal(command - probe)
+    probe_field = 0.5 * _mask_dark_zone(model_plus - model_minus, model.mask)
     return probe_field, diff
 
 
 def estimate_field_pairwise(
-    path,
-    input_field,
-    dm_index,
-    probes,
-    dark_zone_mask,
-    *,
-    model_field=None,
-    command=None,
-    detector=None,
-    key=None,
-    regularization=0.0,
+    plant, model, command, probes, *, key=None, regularization=0.0
 ):
-    """Pairwise-probe estimate of the dark-zone field through an optical path.
+    """Pairwise-probe estimate of the dark-zone field of a plant.
 
-    Applies each probe as a positive and negative deformable-mirror pair, reads
-    the two focal images off the TRUE ``input_field`` (optionally through a
-    ``detector`` for noise), and computes each probe's added field from the
-    ``model_field`` (the design pupil, no aberration -- keeping the estimate
+    Applies each probe as a positive and negative deformable-mirror pair,
+    measures the two focal images through ``plant.intensity`` (so the plant's
+    detector adds its noise), and computes each probe's added field from the
+    model's design field and path (the unaberrated design, keeping the estimate
     honest, since a real system has only the model, not the true field). The
     per-pixel batch least squares then returns the complex dark-zone field.
 
     Args:
-        path: The ``OpticalPath`` ending at the focal plane; ``dm_index`` is the
-            probe deformable mirror (a ``PhaseScreen``).
-        input_field: The true entrance field (carries the unknown aberration).
-        dm_index: Stage index of the probe deformable mirror.
-        probes: Probe command vectors (see :func:`probe_set`).
-        dark_zone_mask: Boolean focal-plane region to estimate.
-        model_field: The design entrance field for the model probe response;
-            defaults to ``input_field`` (an oracle model).
-        command: Current deformable-mirror command the probes are applied
-            around; defaults to zeros.
-        detector: Optional ``callable(image, key) -> image`` applying noise (in
-            normalized-intensity units) to each focal image.
-        key: PRNG key for the detector (split per image); required if
-            ``detector`` is given.
+        plant: The ``Plant`` measured.
+        model: The ``DarkZoneModel`` supplying the design probe model and the
+            dark-zone mask.
+        command: Current stacked command the probes are applied around.
+        probes: Stacked-command probe vectors, each of length ``model.n_total``
+            (see :func:`probe_set`).
+        key: PRNG key for the detector (split per image); required if the plant
+            has a detector.
         regularization: Tikhonov term for the per-pixel solve.
 
     Returns:
         Complex field estimate over the masked pixels, shape ``(n_dark,)``, or
-        ``(nlam, n_dark)`` for a chromatic ``input_field`` -- one independent
+        ``(nlam, n_dark)`` for a chromatic field -- one independent
         sub-band estimate per wavelength (the per-pixel solve treats each
         wavelength/pixel as its own unknown).
     """
     require_float64(
-        "estimate_field_pairwise",
-        path,
-        input_field,
-        model_field,
-        command,
-        probes,
-        regularization,
+        "estimate_field_pairwise", plant, model, command, probes, regularization
     )
-    if command is not None:
-        path = _with_command(path, dm_index, as_float_leaf(command))
-    if model_field is None:
-        model_field = input_field
+    command = as_float_leaf(command)
     keys = (
         list(jax.random.split(key, len(probes)))
-        if detector is not None
+        if plant.detector is not None
         else [None] * len(probes)
     )
 
     probe_fields, diff_images = [], []
     for probe, probe_key in zip(probes, keys, strict=True):
         probe_field, diff = probe_measurement(
-            path,
-            input_field,
-            model_field,
-            dm_index,
-            probe,
-            dark_zone_mask,
-            detector=detector,
-            key=probe_key,
+            plant, model, command, probe, key=probe_key
         )
         probe_fields.append(probe_field)
         diff_images.append(diff)
@@ -403,85 +364,63 @@ def zwfs_reconstruct(image, reference, interaction, *, regularization=0.0):
 class AbstractEstimator(eqx.Module):
     """The estimation seam: a dark-zone field estimate per control step.
 
-    ``estimate(model, command, key) -> (new_self, e_hat)`` where ``model`` is
-    the loop's ``DarkZoneModel``, ``command`` the current stacked DM command,
-    and ``e_hat`` the UNWEIGHTED complex dark-zone estimate (``(n_dark,)``
-    mono, ``(nlam, n_dark)`` broadband). Stateless estimators return
-    themselves unchanged; recursive ones (Kalman) advance their carried
-    state. The estimated drivers unroll in Python, so estimators may hold
-    plain-Python bookkeeping.
+    ``estimate(model, command, plant, key) -> (new_self, e_hat)`` where
+    ``model`` is the loop's ``DarkZoneModel``, ``command`` the current stacked
+    DM command, ``plant`` the true system and ``e_hat`` the UNWEIGHTED complex
+    dark-zone estimate (``(n_dark,)`` mono, ``(nlam, n_dark)`` broadband).
+    Stateless estimators return themselves unchanged; recursive ones (Kalman)
+    advance their carried state. The estimated drivers unroll in Python, so
+    estimators may hold plain-Python bookkeeping.
 
-    Every estimator names the TRUE entrance field it measures, ``input_field``;
-    the loop drivers read the same field to score the loop, so the truth is
-    stated once, on the sensor.
-
-    Attributes:
-        input_field: The true entrance field the sensor measures and the
-            driver scores.
+    An estimator holds no true value. An honest estimator measures through
+    ``plant.intensity`` and models the probes with the model's design field;
+    only the oracle asks the plant for its true field.
     """
 
-    input_field: AbstractVar[eqx.Module]
-
-    def estimate(self, model, command, *, key=None):
+    def estimate(self, model, command, plant, *, key=None):
         """One measurement of the dark-zone field at the given command."""
         raise NotImplementedError
 
 
 class OracleEstimator(AbstractEstimator):
-    """Perfect knowledge: read the true field by re-propagation.
+    """Perfect knowledge: read the true field from the plant.
 
     The achievable-contrast reference every honest estimator is compared
-    against (a real system cannot take this shortcut).
-
-    Attributes:
-        input_field: The true entrance field.
+    against (a real system cannot take this shortcut). It holds nothing: the
+    truth is the plant's.
     """
 
-    input_field: eqx.Module
-
-    def estimate(self, model, command, *, key=None):
-        """Propagate the true field and read the dark zone."""
-        require_float64("OracleEstimator.estimate", self, model, command)
-        data = model.focal_of(command, self.input_field)
-        return self, model.dark_zone_unweighted(data)
+    def estimate(self, model, command, plant, *, key=None):
+        """Ask the plant for its true field and read the dark zone."""
+        require_float64("OracleEstimator.estimate", self, model, command, plant)
+        return self, model.dark_zone_unweighted(plant.field(command))
 
 
 class PairwiseEstimator(AbstractEstimator):
     """Batch pairwise probing: a full probe set every step. Stateless.
 
     Wraps :func:`estimate_field_pairwise` on the seam: each step applies the
-    probe set as positive/negative pairs around the current command, reads
-    the difference images off the TRUE field (optionally through a
-    detector), and solves the per-pixel least squares against the DESIGN
-    model's probe fields.
+    probe set as positive/negative pairs around the current command, measures
+    the difference images through the plant (including its detector), and
+    solves the per-pixel least squares against the model's DESIGN probe
+    fields.
 
     Attributes:
-        input_field: The true entrance field (measurements).
-        model_field: The design entrance field (probe model).
-        probes: Probe command vectors.
-        probe_dm: Stage index of the probe mirror.
-        detector: Optional noise model ``callable(image, key) -> image``.
+        probes: Stacked-command probe vectors, each of length ``model.n_total``.
         regularization: Tikhonov term of the per-pixel solve.
     """
 
-    input_field: eqx.Module
-    model_field: eqx.Module
     probes: tuple
-    probe_dm: int = eqx.field(static=True)
-    detector: object = eqx.field(static=True, default=None)
     regularization: float = eqx.field(static=True, default=0.0)
 
-    def estimate(self, model, command, *, key=None):
+    def estimate(self, model, command, plant, *, key=None):
         """A batch pairwise estimate at the current command."""
-        require_float64("PairwiseEstimator.estimate", self, model, command)
+        require_float64("PairwiseEstimator.estimate", self, model, command, plant)
         e_hat = estimate_field_pairwise(
-            model.set_commands(command),
-            self.input_field,
-            self.probe_dm,
+            plant,
+            model,
+            command,
             list(self.probes),
-            model.mask,
-            model_field=self.model_field,
-            detector=self.detector,
             key=key,
             regularization=self.regularization,
         )
@@ -499,34 +438,22 @@ class KalmanEstimator(AbstractEstimator):
 
     Attributes:
         filter: The per-pixel Kalman filter.
-        probes: Probe command vectors, cycled one per step.
+        probes: Stacked-command probe vectors, cycled one per step.
         step_index: Position in the probe cycle.
         last_command: The command the previous estimate was made at.
-        input_field: The true entrance field.
-        model_field: The design entrance field.
-        probe_dm: Stage index of the probe mirror.
-        detector: Optional noise model.
     """
 
     filter: KalmanFieldEstimator
     probes: tuple
     step_index: Array = eqx.field(converter=as_leaf)
     last_command: Array
-    input_field: eqx.Module
-    model_field: eqx.Module
-    probe_dm: int = eqx.field(static=True)
-    detector: object = eqx.field(static=True, default=None)
 
     @classmethod
     def build(
         cls,
         model,
         *,
-        input_field,
-        model_field,
         probes,
-        probe_dm,
-        detector=None,
         initial_variance=1.0,
         process_noise=1e-12,
         measurement_noise=1e-16,
@@ -539,11 +466,8 @@ class KalmanEstimator(AbstractEstimator):
 
         Args:
             model: The loop's ``DarkZoneModel``.
-            input_field: The true entrance field.
-            model_field: The design entrance field.
-            probes: Probe command vectors (cycled).
-            probe_dm: Stage index of the probe mirror.
-            detector: Optional noise model.
+            probes: Stacked-command probe vectors, each of length
+                ``model.n_total`` (cycled).
             initial_variance: Diffuse prior variance per quadrature.
             process_noise: Per-step process-noise variance.
             measurement_noise: Detector-noise variance.
@@ -557,8 +481,6 @@ class KalmanEstimator(AbstractEstimator):
         require_float64(
             "KalmanEstimator.build",
             model,
-            input_field,
-            model_field,
             probes,
             initial_variance,
             process_noise,
@@ -579,31 +501,18 @@ class KalmanEstimator(AbstractEstimator):
             probes=tuple(probes),
             step_index=0,
             last_command=jnp.zeros(model.n_total),
-            input_field=input_field,
-            model_field=model_field,
-            probe_dm=probe_dm,
-            detector=detector,
         )
 
-    def estimate(self, model, command, *, key=None):
+    def estimate(self, model, command, plant, *, key=None):
         """Predict through the command delta, update from one probe pair."""
-        require_float64("KalmanEstimator.estimate", self, model, command)
+        require_float64("KalmanEstimator.estimate", self, model, command, plant)
         # The filter state is the UNWEIGHTED per-(wavelength, pixel) field, so
         # predict with the unweighted field change; the sqrt-weighting enters
         # only in the controller's residual.
         g_unweighted = model.g_dz / model.stack_weights[:, jnp.newaxis]
         field_change = g_unweighted @ (command - self.last_command)
         probe = self.probes[int(self.step_index) % len(self.probes)]
-        probe_field, diff = probe_measurement(
-            model.set_commands(command),
-            self.input_field,
-            self.model_field,
-            self.probe_dm,
-            probe,
-            model.mask,
-            detector=self.detector,
-            key=key,
-        )
+        probe_field, diff = probe_measurement(plant, model, command, probe, key=key)
         new_filter = self.filter.update(
             probe_field.reshape(-1), diff.reshape(-1), field_change=field_change
         )

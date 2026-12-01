@@ -17,11 +17,20 @@ update amplifies that round-off: on the Linux runner the dig history moved by
 ``KALMAN_RTOL``, four times that measurement. Every key is checked before the
 test fails, and the failure lists each key with its worst difference.
 
+Two keys were re-baselined when the loops took a ``Plant``: ``maintain_pairwise``
+and ``maintain_kalman``. Before, ``maintain_dark_hole`` handed the estimator a
+model whose path carried the drift screen, so the probe images were modeled
+with the design field propagated through the drifted path, a model that does
+not exist in the design. Now the model stays on the undrifted design path and
+only the plant drifts, so the probe model no longer sees the drift and the
+estimate, hence the control history, moves (by about 3e-4 and 1e-3 of peak).
+Every other key, including the maintained oracle history and all digs, is
+unchanged bit for bit.
+
 Regenerate with ``TIPTILT_REGEN_GOLDEN=1``.
 """
 
 from pathlib import Path
-from types import SimpleNamespace
 
 import jax.numpy as jnp
 import numpy as np
@@ -35,6 +44,7 @@ from tiptilt.control import (
     close_dark_hole,
 )
 from tiptilt.maintenance import maintain_dark_hole
+from tiptilt.plant import Plant
 from tiptilt.sensing import KalmanEstimator, OracleEstimator, PairwiseEstimator
 from tiptilt.testbed import ALGORITHMS, dig_from_cold, hold_against_drift, run
 
@@ -62,7 +72,6 @@ def _close(p, estimator, *, matrix_free=False, detector=None, key=None):
     if matrix_free:
         controller = MatrixFreeEFCController.build(
             model,
-            jacobian_field=design,
             gain=p["gain"],
             regularization=p["regularization"],
             max_iterations=300,
@@ -72,26 +81,18 @@ def _close(p, estimator, *, matrix_free=False, detector=None, key=None):
         controller = EFCController.build(
             model, gain=p["gain"], regularization=p["regularization"]
         )
+    plant = Plant.build(p["path"], p["input_field"], p["dm_indices"], detector=detector)
     if estimator == "oracle":
-        sensor = OracleEstimator(p["input_field"])
+        sensor = OracleEstimator()
     elif estimator == "pairwise":
         sensor = PairwiseEstimator(
-            p["input_field"],
-            p["model_field"],
-            tuple(p["probes"]),
-            p["dm_indices"],
-            detector=detector,
-            regularization=p["regularization"],
+            tuple(p["probes"]), regularization=p["regularization"]
         )
     else:
-        sensor = KalmanEstimator.build(
-            model,
-            input_field=p["input_field"],
-            model_field=p["model_field"],
-            probes=p["probes"],
-            probe_dm=p["dm_indices"],
-        )
-    return close_dark_hole(model, controller, sensor, n_steps=p["n_steps"], key=key)
+        sensor = KalmanEstimator.build(model, probes=p["probes"])
+    return close_dark_hole(
+        plant, model, controller, sensor, n_steps=p["n_steps"], key=key
+    )
 
 
 def _histories():
@@ -128,31 +129,26 @@ def _maintained(q, probes):
         controller = EFCController.build(
             model, gain=q["gain"], regularization=q["regularization"]
         )
+        plant = Plant.build(
+            q["path"],
+            q["input_field"],
+            q["dm_indices"],
+            drift=q["drift"],
+            drift_stage=q["drift_stage"],
+        )
         if name == "oracle":
-            sensor = OracleEstimator(q["input_field"])
+            sensor = OracleEstimator()
         elif name == "pairwise":
             sensor = PairwiseEstimator(
-                q["input_field"],
-                q["input_field"],
-                tuple(probes),
-                1,
-                regularization=q["regularization"],
+                tuple(probes), regularization=q["regularization"]
             )
         else:
-            sensor = KalmanEstimator.build(
-                model,
-                input_field=q["input_field"],
-                model_field=q["input_field"],
-                probes=probes,
-                probe_dm=1,
-                process_noise=1e-10,
-            )
+            sensor = KalmanEstimator.build(model, probes=probes, process_noise=1e-10)
         _, history = maintain_dark_hole(
+            plant,
             model,
             controller,
             sensor,
-            drift=q["drift"],
-            drift_stage=q["drift_stage"],
             n_steps=q["n_steps"],
             dt_s=q["dt_s"],
             command0=q["command0"],
@@ -186,13 +182,19 @@ def test_maintenance_refuses_an_estimator_that_is_not_an_object(estimator):
     controller = EFCController.build(
         model, gain=q["gain"], regularization=q["regularization"]
     )
+    plant = Plant.build(
+        q["path"],
+        q["input_field"],
+        q["dm_indices"],
+        drift=q["drift"],
+        drift_stage=q["drift_stage"],
+    )
     with pytest.raises(TypeError, match="AbstractEstimator"):
         maintain_dark_hole(
+            plant,
             model,
             controller,
             estimator,
-            drift=q["drift"],
-            drift_stage=q["drift_stage"],
             n_steps=2,
             dt_s=q["dt_s"],
         )
@@ -206,11 +208,14 @@ def test_testbed_pairwise_without_probes_raises_value_error():
         run(scenario, "pairwise-efc")
 
 
-def test_testbed_spec_without_probe_dm_probes_the_first_mirror():
-    """Fails if the testbed stops defaulting the probe mirror to the model's first."""
+def test_testbed_spec_places_the_probes_on_the_first_mirror():
+    """Fails if the testbed stops placing its probes on the model's first mirror."""
     scenario = dig_from_cold(n_steps=2)
-    params = dict(scenario.params)
-    params.pop("probe_dm", None)
-    model = SimpleNamespace(indices=(7, 9))
-    estimator = ALGORITHMS["pairwise-efc"]["estimator"](scenario, model)(params)
-    assert estimator.probe_dm == 7
+    p = scenario.params
+    model = DarkZoneModel.build(
+        p["path"], p["dm_indices"], p["mask"], jacobian_field=p["input_field"]
+    )
+    estimator = ALGORITHMS["pairwise-efc"]["estimator"](scenario, model)(p)
+    assert len(estimator.probes) == len(p["probes"])
+    for stacked, probe in zip(estimator.probes, p["probes"], strict=True):
+        np.testing.assert_array_equal(np.asarray(stacked), np.asarray(probe))

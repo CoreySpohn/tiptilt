@@ -20,6 +20,7 @@ from physicaloptix import (
 
 from tiptilt.control import DarkZoneModel, EFCController, close_dark_hole
 from tiptilt.maintenance import maintain_dark_hole, maintained_residual_field
+from tiptilt.plant import Plant
 from tiptilt.sensing import OracleEstimator
 
 EPOCH = Epoch()
@@ -70,18 +71,26 @@ def _ramp_drift(scale_nm=0.3):
     return eps
 
 
-COMMON = dict(drift_stage=0, n_steps=6, dt_s=1.0)
+COMMON = dict(n_steps=6, dt_s=1.0)
 
 
-def _loop(path, field, mask, *, command0=None, gain=0.7):
-    """The model linearized at ``command0``, its EFC law and the oracle sensor."""
+def _loop(path, field, mask, *, command0=None, gain=0.7, drift=None):
+    """The plant with the ramp drift, the model linearized at ``command0``, its
+    EFC law and the oracle sensor."""
     model = DarkZoneModel.build(
         path, 1, mask, jacobian_field=field, operating_point=command0
     )
     return (
+        Plant.build(
+            path,
+            field,
+            1,
+            drift=_ramp_drift() if drift is None else drift,
+            drift_stage=0,
+        ),
         model,
         EFCController.build(model, gain=gain, regularization=1e-9),
-        OracleEstimator(field),
+        OracleEstimator(),
     )
 
 
@@ -89,7 +98,6 @@ def test_maintain_returns_trajectory_when_asked():
     path, field, mask = _setup()
     command, history, trajectory = maintain_dark_hole(
         *_loop(path, field, mask),
-        drift=_ramp_drift(),
         return_trajectory=True,
         **COMMON,
     )
@@ -97,9 +105,7 @@ def test_maintain_returns_trajectory_when_asked():
     # frame 0 is the pre-correction operating point (command0 = zeros here)
     assert jnp.allclose(trajectory[0], jnp.zeros_like(command))
     # the classic 2-tuple contract is unchanged
-    command2, history2 = maintain_dark_hole(
-        *_loop(path, field, mask), drift=_ramp_drift(), **COMMON
-    )
+    command2, history2 = maintain_dark_hole(*_loop(path, field, mask), **COMMON)
     assert jnp.allclose(command2, command) and jnp.allclose(history2, history)
 
 
@@ -108,9 +114,10 @@ def _dug_command0(path, field, mask):
     # so excursions stay drift-scale and the linearization is tight.
     model = DarkZoneModel.build(path, 1, mask, jacobian_field=field)
     command0, _ = close_dark_hole(
+        Plant.build(path, field, 1),
         model,
         EFCController.build(model, gain=0.6, regularization=1e-9),
-        OracleEstimator(field),
+        OracleEstimator(),
         n_steps=10,
     )
     return command0
@@ -125,12 +132,9 @@ def test_realized_field_matches_direct_propagation():
     path, field, mask = _setup()
     command0 = _dug_command0(path, field, mask)
     loop = _loop(path, field, mask, command0=command0)
-    residual, _history = maintained_residual_field(
-        *loop, drift=_ramp_drift(), **COMMON, epoch=EPOCH
-    )
+    residual, _history = maintained_residual_field(*loop, **COMMON, epoch=EPOCH)
     _, _, trajectory = maintain_dark_hole(
         *loop,
-        drift=_ramp_drift(),
         command0=command0,
         return_trajectory=True,
         **COMMON,
@@ -166,7 +170,7 @@ def test_realized_field_matches_direct_propagation():
 def test_seam_contract_and_closed_beats_open():
     path, field, mask = _setup()
     command0 = _dug_command0(path, field, mask)
-    kwargs = dict(drift=_ramp_drift(), **COMMON, epoch=EPOCH)
+    kwargs = dict(**COMMON, epoch=EPOCH)
     closed, _ = maintained_residual_field(
         *_loop(path, field, mask, command0=command0), **kwargs
     )

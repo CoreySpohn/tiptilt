@@ -57,6 +57,7 @@ def model(scenario):
     response = jnp.ones((1, 4), dtype=jnp.complex64)
     return tt.DarkZoneModel(
         path,
+        scenario.params["input_field"],
         (1,),
         (),
         mask,
@@ -66,6 +67,14 @@ def model(scenario):
         unit,
         response,
         jnp.zeros_like(response[0].real),
+    )
+
+
+@pytest.fixture(scope="module")
+def plant(model, scenario):
+    """A float32 plant on the trunk path, built field by field (``build`` refuses)."""
+    return tt.Plant(
+        model.path, scenario.params["input_field"], (1,), (), None, None, None
     )
 
 
@@ -86,9 +95,7 @@ def test_control_design_requires_float64(refuses, model, scenario):
     refuses(tt.EFCController.build, model, **regularized)
     refuses(tt.PredictiveController.build, model, **regularized)
     refuses(tt.StrokeMinController.build, model, target_contrast=0.1)
-    refuses(
-        tt.MatrixFreeEFCController.build, model, jacobian_field=field, **regularized
-    )
+    refuses(tt.MatrixFreeEFCController.build, model, **regularized)
 
 
 def test_controller_steps_require_float64(refuses, model, scenario):
@@ -99,7 +106,6 @@ def test_controller_steps_require_float64(refuses, model, scenario):
         model: Single-pixel dark-zone model with a complex64 Jacobian.
         scenario: Forked optical system with a float32 entrance field.
     """
-    field = scenario.params["input_field"]
     estimate = jnp.ones(1, dtype=complex)
     response = jnp.concatenate((model.g_dz.real, model.g_dz.imag))
     narrow = response.dtype
@@ -119,7 +125,7 @@ def test_controller_steps_require_float64(refuses, model, scenario):
         leaf(0.5),
     )
     free = tt.MatrixFreeEFCController(
-        model, field, model.operating_point, leaf(0.5), 0.1, 4, 1e-6
+        model, model.operating_point, leaf(0.5), 0.1, 4, 1e-6
     )
     feed = tt.FeedForwardController(response.T, leaf(0.5))
     for controller in (efc, pred, stroke, free, feed):
@@ -162,7 +168,7 @@ def test_multichannel_design_requires_float64(refuses, model, scenario):
     refuses(tt.shared_dm_command, multi, "wfs", field_vector, regularization=0.1)
 
 
-def test_sensing_requires_float64(refuses, model, scenario):
+def test_sensing_requires_float64(refuses, model, plant, scenario):
     """Fails if a probe design or field reconstruction accepts float32 data.
 
     Args:
@@ -175,8 +181,8 @@ def test_sensing_requires_float64(refuses, model, scenario):
     probes = (command, command)
     basis = model.path.stages[1].op.basis
     refuses(tt.probe_set, canonical(basis, precision="float32"), amplitude_nm=1.0)
-    refuses(probe_measurement, model.path, field, field, 1, command, model.mask)
-    refuses(tt.estimate_field_pairwise, model.path, field, 1, probes, model.mask)
+    refuses(probe_measurement, plant, model, command, command)
+    refuses(tt.estimate_field_pairwise, plant, model, command, probes)
     probe_fields = jnp.ones((2, 1), dtype=jnp.complex64)
     refuses(tt.pairwise_estimate, probe_fields, probe_fields.real)
     sensor = ZernikeWavefrontSensor.build(npup=field.data.shape[0])
@@ -184,8 +190,8 @@ def test_sensing_requires_float64(refuses, model, scenario):
     refuses(
         tt.zwfs_reconstruct, probe_fields.real, probe_fields.real, probe_fields.real
     )
-    refuses(tt.OracleEstimator(field).estimate, model, command)
-    refuses(tt.PairwiseEstimator(field, field, probes, 1).estimate, model, command)
+    refuses(tt.OracleEstimator().estimate, model, command, plant)
+    refuses(tt.PairwiseEstimator(probes).estimate, model, command, plant)
 
 
 @pytest.mark.float64_only(reason="host inputs to wavefront reconstruction")
@@ -212,7 +218,7 @@ def test_host_storage_width_preserves_the_float64_solve():
     assert np.all(np.isfinite(reference))
 
 
-def test_kalman_requires_float64(refuses, model, scenario):
+def test_kalman_requires_float64(refuses, model, plant, scenario):
     """Fails if the recursive estimator creates or updates a float32 covariance.
 
     Args:
@@ -220,7 +226,6 @@ def test_kalman_requires_float64(refuses, model, scenario):
         model: Single-pixel dark-zone model with a complex64 Jacobian.
         scenario: Forked optical system with a float32 entrance field.
     """
-    field = scenario.params["input_field"]
     field_vector = jnp.ones(1, dtype=jnp.complex64)
     variance = jnp.ones((), dtype=jnp.float32)
     refuses(
@@ -236,19 +241,12 @@ def test_kalman_requires_float64(refuses, model, scenario):
     refuses(prior.update, field_vector, field_vector.real)
     command = model.operating_point
     probes = (command,)
-    refuses(
-        tt.KalmanEstimator.build,
-        model,
-        input_field=field,
-        model_field=field,
-        probes=probes,
-        probe_dm=1,
-    )
-    estimator = tt.KalmanEstimator(prior, probes, 0, command, field, field, 1)
-    refuses(estimator.estimate, model, command)
+    refuses(tt.KalmanEstimator.build, model, probes=probes)
+    estimator = tt.KalmanEstimator(prior, probes, 0, command)
+    refuses(estimator.estimate, model, command, plant)
 
 
-def test_loop_drivers_require_float64(refuses, model, scenario):
+def test_loop_drivers_require_float64(refuses, model, plant, scenario):
     """Fails if any public loop reaches its simulation with a float32 field.
 
     Args:
@@ -260,25 +258,23 @@ def test_loop_drivers_require_float64(refuses, model, scenario):
     field = p["input_field"]
     loop = dict(n_steps=1, gain=0.5, regularization=0.1)
     seams = (
+        plant,
         model,
         tt.EFCController(
             jnp.zeros((1, 2), model.stack_weights.dtype),
             model.stack_weights,
             jnp.asarray(0.5, model.stack_weights.dtype),
         ),
-        tt.OracleEstimator(field),
+        tt.OracleEstimator(),
     )
     refuses(tt.close_dark_hole, *seams, n_steps=1)
-    maintenance = dict(
-        drift=lambda _: model.operating_point, drift_stage=0, n_steps=1, dt_s=1.0
-    )
+    maintenance = dict(n_steps=1, dt_s=1.0)
     refuses(tt.maintain_dark_hole, *seams, **maintenance)
     refuses(
         tt.maintained_residual_field,
         *seams,
         **maintenance,
         epoch=Epoch(),
-        through="maintain_dark_hole",
     )
     refuses(
         tt.run_multichannel,

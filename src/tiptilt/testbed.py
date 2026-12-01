@@ -54,6 +54,7 @@ from tiptilt.control import (
 from tiptilt.lowfs import run_pointing_loop
 from tiptilt.maintenance import maintain_dark_hole
 from tiptilt.multichannel import run_multichannel
+from tiptilt.plant import Plant
 from tiptilt.sensing import (
     KalmanEstimator,
     OracleEstimator,
@@ -150,31 +151,37 @@ def _estimator(build):
 
 
 def _oracle(model, p):
-    del model
-    return OracleEstimator(p["input_field"])
+    del model, p
+    return OracleEstimator()
 
 
-def _probed(model, p):
-    """The scenario keys the probing estimators share, with their defaults."""
+def _probes(model, p):
+    """The scenario probes as stacked commands on the model's first mirror."""
     if p.get("probes") is None:
         raise ValueError("a probing estimator requires probes")
-    return dict(
-        input_field=p["input_field"],
-        model_field=p.get("model_field") or p["input_field"],
-        probes=tuple(p["probes"]),
-        probe_dm=model.indices[0] if p.get("probe_dm") is None else p["probe_dm"],
-        detector=p.get("detector"),
-    )
+    return tuple(model.embed_command(probe, model.indices[0]) for probe in p["probes"])
 
 
 def _pairwise(model, p):
     return PairwiseEstimator(
-        **_probed(model, p), regularization=p.get("regularization", 0.0)
+        _probes(model, p), regularization=p.get("regularization", 0.0)
     )
 
 
 def _kalman(model, p):
-    return KalmanEstimator.build(model, **_probed(model, p))
+    return KalmanEstimator.build(model, probes=_probes(model, p))
+
+
+def _plant(p):
+    """The scenario's true system: path, entrance field, detector and drift."""
+    return Plant.build(
+        p["path"],
+        p["input_field"],
+        p["dm_indices"],
+        detector=p.get("detector"),
+        drift=p.get("drift"),
+        drift_stage=p.get("drift_stage"),
+    )
 
 
 _DIG = ("dig",)
@@ -183,12 +190,13 @@ _ALL = ("dig", "maintain", "multichannel", "pointing")
 # ``regimes`` names the regimes whose runner honors the entry's estimator and
 # controller; an entry without the key (a user registration) means ``("dig",)``.
 # The value must be a tuple of regime names; anything else raises ValueError.
-# The estimator entry reads these scenario-param keys: ``input_field`` (required),
-# ``model_field``, ``probes``, ``probe_dm``, ``detector`` and ``regularization``.
-# Missing ``probe_dm`` defaults to the dark-zone model's first mirror and missing
-# ``regularization`` to 0.0; a pairwise or kalman entry without ``probes`` raises
-# ValueError. The built-in estimator entries construct the estimator objects
-# directly; the registry names (``oracle-efc`` and so on) are the testbed's own.
+# The estimator entry reads these scenario-param keys: ``probes`` (the
+# coefficients of the dark-zone model's first mirror, placed on the stacked
+# command) and ``regularization``. Missing ``regularization`` is 0.0; a pairwise
+# or kalman entry without ``probes`` raises ValueError. The scenario's
+# ``input_field``, ``detector`` and drift belong to its plant. The built-in
+# estimator entries construct the estimator objects directly; the registry
+# names (``oracle-efc`` and so on) are the testbed's own.
 # The maintain, multichannel and pointing runners read only the gain, so the
 # entries they cannot honor are refused rather than run under another name.
 ALGORITHMS = {
@@ -291,12 +299,13 @@ def _run_dig(scenario, spec):
     gain = spec["gain"] if spec["gain"] is not None else p["gain"]
     controller = _controller_for(spec["controller"], model, p, gain)
     sensor = spec["estimator"](scenario, model)(p)
+    plant = _plant(p)
     cap = scenario.stroke_cap_nm
     command = jnp.zeros(model.n_total)
     history = []
     for _ in range(p["n_steps"]):
-        history.append(model.contrast(model.focal_of(command, p["input_field"])))
-        sensor, e_hat = sensor.estimate(model, command)
+        history.append(model.contrast(plant.field(command)))
+        sensor, e_hat = sensor.estimate(model, command, plant)
         controller, delta = controller.command_delta(e_hat)
         command = _clip(command + delta, cap)
     history = jnp.stack(history)
@@ -318,11 +327,10 @@ def _run_maintain(scenario, spec):
         operating_point=p.get("command0"),
     )
     command, history = maintain_dark_hole(
+        _plant(p),
         model,
         _controller_for(spec["controller"], model, p, gain),
         spec["estimator"](scenario, model)(p),
-        drift=p["drift"],
-        drift_stage=p["drift_stage"],
         n_steps=p["n_steps"],
         dt_s=p["dt_s"],
     )
@@ -540,7 +548,6 @@ def dig_from_cold(npix=16, n_steps=15, stroke_cap_nm=None, actuator_dm=False):
             gain=0.6,
             regularization=1e-8,
             probes=probe_set(dm, amplitude_nm=2.0, n_probes=3),
-            probe_dm=0,
             target_contrast=0.05 * initial,
         ),
     )
@@ -604,7 +611,6 @@ def one_dm_vs_two_dm(npix=16, n_steps=25):
         gain=0.5,
         regularization=1e-7,
         probes=probe_set(dm, amplitude_nm=2.0, n_probes=3),
-        probe_dm=0,
         target_contrast=1e-8,
     )
     return {
@@ -642,9 +648,10 @@ def hold_against_drift(npix=16, n_steps=12):
     )
     model = DarkZoneModel.build(path, 1, mask, jacobian_field=input_field)
     command0, _ = close_dark_hole(
+        Plant.build(path, input_field, 1),
         model,
         EFCController.build(model, gain=0.6, regularization=1e-8),
-        OracleEstimator(input_field),
+        OracleEstimator(),
         n_steps=15,
     )
     directions = np.asarray([1.0, -0.7, 0.4, 0.9])
@@ -977,7 +984,6 @@ def hardware_dm(npix=16, n_steps=12, dac_step_nm=None, n_dead=0, stuck_nm=None):
             gain=0.6,
             regularization=1e-8,
             probes=probe_set(device.screen.basis, amplitude_nm=2.0, n_probes=3),
-            probe_dm=0,
             target_contrast=0.05 * initial,
         ),
     )

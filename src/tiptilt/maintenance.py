@@ -7,11 +7,12 @@ interleaved with science, and corrects it every frame. The driver here
 threads the same ``AbstractEstimator`` / ``AbstractController`` seams as
 ``close_dark_hole``, with two maintenance-specific pieces:
 
-- the drift is applied to a named wavefront-error ``PhaseScreen`` in the TRUE
-  system each step (the controller's model never sees it -- honesty is
-  preserved by construction), sourced from a ``TabulatedSpeckleField``
-  (read at scene days through its ``elapsed_s``) or any
-  ``callable(time_d) -> coefficients``;
+- the drift is a law of the ``Plant`` (the TRUE system): each step the plant is
+  advanced to the frame time with ``Plant.at``, which sets the drift
+  ``PhaseScreen`` of the true path. The model (Jacobian, probe model) is passed
+  unchanged and never sees the drift -- honesty is preserved by construction.
+  The law is a ``TabulatedSpeckleField`` (read at scene days through its
+  ``elapsed_s``) or any ``callable(time_d) -> coefficients``;
 - the control Jacobian is linearized AT ``command0`` (the mirror is a true
   exponential, so the Jacobian rotates with the base point), the operating
   point a dig-from-cold loop does not have.
@@ -29,11 +30,10 @@ from hwoutils.leaves import as_float_leaf
 from hwoutils.precision import require_float64
 from optixstuff import FocalResponse, FramePlan, Rates
 from optixstuff.spectral import Quadrature
-from physicaloptix import PhaseScreen
 
 from tiptilt._loop import _closed_loop
-from tiptilt.control import AbstractController, DarkZoneModel
-from tiptilt.sensing import AbstractEstimator
+from tiptilt.control import _check_loop_objects
+from tiptilt.plant import coefficients_of
 from tiptilt.speckle import TabulatedSpeckleField
 
 
@@ -91,47 +91,43 @@ def make_detector(
 
 
 def maintain_dark_hole(
+    plant,
     model,
     controller,
     estimator,
     *,
-    drift,
-    drift_stage,
     n_steps,
     dt_s,
     command0=None,
     key=None,
-    return_trajectory=False,
     start_time_d=0.0,
+    return_trajectory=False,
 ):
     """Hold a dark hole against injected wavefront drift.
 
-    Each step: advance the drift trajectory on the TRUE system's
-    wavefront-error screen, measure (via the estimator, optionally through a
-    noisy detector), and correct with the controller built ONCE at the
-    operating point. The model, the controller and the estimator are built by
-    the caller exactly as for :func:`tiptilt.control.close_dark_hole`: the
-    model owns the path, the mirrors, the dark-zone mask and the pixel weights,
-    and the true entrance field is ``estimator.input_field``. Linearize the
-    model at the held command (``DarkZoneModel.build(..., operating_point=
-    command0)``, the honest maintenance operating point). The model side
-    (Jacobian, probe model) never sees the drift, so the loop is honest by
-    construction. A zero-gain controller is the open-loop reference.
+    Each step: advance the plant's drift to the frame time (``Plant.at``),
+    measure (via the estimator, through the plant's detector when it has one),
+    and correct with the controller built ONCE at the operating point. The
+    plant, the model, the controller and the estimator are built by the caller
+    exactly as for :func:`tiptilt.control.close_dark_hole`: the plant owns the
+    true path, entrance field, detector and drift law; the model owns the
+    design path, the mirrors, the dark-zone mask and the pixel weights.
+    Linearize the model at the held command (``DarkZoneModel.build(...,
+    operating_point=command0)``, the honest maintenance operating point). The
+    model is passed unmodified, so its Jacobian and its probe model never see
+    the drift and the loop is honest by construction. A zero-gain controller
+    is the open-loop reference.
 
     Args:
-        model: The ``DarkZoneModel`` of the loop; its path contains both the
-            drift screen and the deformable mirrors.
+        plant: The ``Plant`` of the loop, built with ``drift`` and
+            ``drift_stage`` (a plant without a drift law holds a static
+            system).
+        model: The ``DarkZoneModel`` of the loop (the design).
         controller: An ``AbstractController`` built on that model, for example
             ``EFCController.build(model, gain=..., regularization=...)`` or a
             ``PredictiveController``.
-        estimator: An ``AbstractEstimator`` carrying the true ``input_field``,
-            for example ``OracleEstimator(input_field)``, ``PairwiseEstimator``
-            or ``KalmanEstimator.build(model, ...)``.
-        drift: A ``TabulatedSpeckleField`` (its ``coefficients``, read at
-            ``elapsed_s(time_d)``) or any ``callable(time_d) -> coefficients``
-            for the drift screen.
-        drift_stage: Stage index of the wavefront-error ``PhaseScreen`` that
-            carries the drift.
+        estimator: An ``AbstractEstimator``, for example ``OracleEstimator()``,
+            ``PairwiseEstimator`` or ``KalmanEstimator.build(model, ...)``.
         n_steps: Number of maintenance frames.
         dt_s: Seconds per frame (the drift clock).
         command0: The pre-dug DM command to hold; defaults to the model's
@@ -149,51 +145,23 @@ def maintain_dark_hole(
         and ``trajectory[0]`` is ``command0``.
 
     Raises:
-        TypeError: If ``model``, ``controller`` or ``estimator`` is not a
-            ``DarkZoneModel``, ``AbstractController`` or ``AbstractEstimator``,
-            or ``drift_stage`` is not a ``PhaseScreen``.
+        TypeError: If ``plant``, ``model``, ``controller`` or ``estimator`` is
+            not a ``Plant``, ``DarkZoneModel``, ``AbstractController`` or
+            ``AbstractEstimator``.
+        ValueError: If the plant and the model do not split the command alike
+            or do not share a focal grid.
     """
-    require_float64("maintain_dark_hole", model, controller, estimator, command0)
-    if not isinstance(model, DarkZoneModel):
-        raise TypeError(
-            "model must be a DarkZoneModel such as DarkZoneModel.build(path, "
-            f"dm_indices, mask, jacobian_field=field), got {model!r}"
-        )
-    if not isinstance(controller, AbstractController):
-        raise TypeError(
-            "controller must be an AbstractController such as "
-            f"EFCController.build(model, ...), got {controller!r}"
-        )
-    if not isinstance(estimator, AbstractEstimator):
-        raise TypeError(
-            "estimator must be an AbstractEstimator such as "
-            f"OracleEstimator(input_field), got {estimator!r}"
-        )
-    if not isinstance(model.path.stages[drift_stage].op, PhaseScreen):
-        raise TypeError(
-            f"drift_stage {drift_stage} is not a PhaseScreen; got "
-            f"{type(model.path.stages[drift_stage].op).__name__}"
-        )
-    eps_of = _coefficients_of(drift)
-    input_field = estimator.input_field
+    require_float64("maintain_dark_hole", plant, model, controller, estimator, command0)
+    _check_loop_objects(plant, model, controller, estimator)
     command0 = model.operating_point if command0 is None else as_float_leaf(command0)
     keys = None if key is None else jax.random.split(key, n_steps)
 
-    def drifted(model_view, time_d):
-        """The model view with the TRUE system's drift screen advanced."""
-        optic = model_view.path.stages[drift_stage].op
-        return eqx.tree_at(
-            lambda model: model.path.stages[drift_stage].op,
-            model_view,
-            optic.with_command(as_float_leaf(eps_of(time_d))),
-        )
-
     def step(state, i):
         command, sensor, law = state
-        dz_true = drifted(model, start_time_d + i * dt_s * s2d)
-        contrast = dz_true.contrast(dz_true.focal_of(command, input_field))
+        plant_t = plant.at(start_time_d + i * dt_s * s2d)
+        contrast = model.contrast(plant_t.field(command))
         sensor, e_hat = sensor.estimate(
-            dz_true, command, key=None if keys is None else keys[i]
+            model, command, plant_t, key=None if keys is None else keys[i]
         )
         law, delta = law.command_delta(e_hat)
         # the command HELD during this frame, aligned with its contrast
@@ -207,24 +175,12 @@ def maintain_dark_hole(
     return command, history
 
 
-def _coefficients_of(drift):
-    """A ``callable(time_d) -> coefficients`` for a drift field or callable.
-
-    A field converts scene days on its own clock; the times here are host
-    floats, so the conversion is exact in either precision.
-    """
-    if hasattr(drift, "coefficients"):
-        return lambda time_d: drift.coefficients(elapsed_s=drift.elapsed_s(time_d))
-    return drift
-
-
 def maintained_residual_field(
+    plant,
     model,
     controller,
     estimator,
     *,
-    drift,
-    drift_stage,
     n_steps,
     dt_s,
     epoch,
@@ -254,15 +210,15 @@ def maintained_residual_field(
     the linearized export cannot represent.
 
     Args:
+        plant: The ``Plant`` of the loop, built with ``drift`` and
+            ``drift_stage``: its true path carries the drift screen and the
+            mirrors, and the export is taken on that path and its true
+            entrance field.
         model: The ``DarkZoneModel`` of the loop, linearized at the settled
-            ``command0``; its path contains drift screen and mirrors.
+            ``command0``.
         controller: An ``AbstractController`` built on that model (a
             zero-gain one is the open-loop reference field).
-        estimator: An ``AbstractEstimator`` carrying the true ``input_field``.
-        drift: A ``TabulatedSpeckleField`` (its ``coefficients``, read at
-            ``elapsed_s(time_d)``) or ``callable(time_d) -> coefficients`` for
-            the drift screen.
-        drift_stage: Stage index of the drift-carrying ``PhaseScreen``.
+        estimator: An ``AbstractEstimator``, for example ``OracleEstimator()``.
         n_steps: Number of maintenance frames.
         dt_s: Seconds per frame.
         epoch: Day zero of the field's clock, an ``Epoch``. Pass the scene
@@ -277,33 +233,41 @@ def maintained_residual_field(
     Returns:
         ``(field, contrast_history)``: the ``TabulatedSpeckleField`` and the
         maintenance loop's true dark-zone contrast per frame.
+
+    Raises:
+        ValueError: If the plant has no drift law.
     """
+    require_float64("maintained_residual_field", plant, model, controller, estimator)
+    if plant.drift is None:
+        raise ValueError(
+            "maintained_residual_field needs a plant built with a drift law"
+        )
     _command, history, trajectory = maintain_dark_hole(
+        plant,
         model,
         controller,
         estimator,
-        drift=drift,
-        drift_stage=drift_stage,
         n_steps=n_steps,
         dt_s=dt_s,
         return_trajectory=True,
         start_time_d=epoch_d,
         **maintain_kwargs,
     )
-    input_field = estimator.input_field
+    input_field = plant.input_field
     command0 = trajectory[0]
-    eps_of = _coefficients_of(drift)
-    optic = model.path.stages[drift_stage].op
+    drift = plant.drift
+    eps_of = coefficients_of(drift)
+    optic = plant.path.stages[plant.drift_stage].op
     n_drift = optic.command.size
     zero_drift = jnp.zeros(n_drift)
 
     def full_focal(drift_coeffs, command):
-        dz_true = eqx.tree_at(
-            lambda model: model.path.stages[drift_stage].op,
-            model,
+        drifted = eqx.tree_at(
+            lambda p: p.path.stages[plant.drift_stage].op,
+            plant,
             optic.with_command(drift_coeffs),
         )
-        return dz_true.focal_of(command, input_field)
+        return drifted.field(command)
 
     e_nom = full_focal(zero_drift, command0)
     g_drift = jax.jacfwd(full_focal, argnums=0)(zero_drift, command0)
@@ -321,7 +285,7 @@ def maintained_residual_field(
     # The entrance field is in hand, so the photometric reference is derived
     # here rather than asked of the caller: realized maps are per-pixel flux
     # fractions of the pre-coronagraph input energy.
-    output, _ = model.path.propagate(input_field)
+    output, _ = plant.path.propagate(input_field)
     response = FocalResponse(
         e_nom,
         sensitivity,

@@ -27,6 +27,7 @@ from tiptilt.control import (
 )
 from tiptilt.hwo_sim import HwoSimSpeckleField
 from tiptilt.multichannel import FeedForwardController
+from tiptilt.plant import Plant
 from tiptilt.sensing import KalmanEstimator, OracleEstimator
 from tiptilt.speckle import TabulatedSpeckleField
 
@@ -66,13 +67,13 @@ def _setup(npix=16):
     return path, field, jnp.asarray(mask)
 
 
-def _run(model, field, sensor, controller, n_steps):
+def _run(plant, model, sensor, controller, n_steps):
     """A minimal seam-driven loop, mirroring the close_dark_hole driver."""
     command = jnp.zeros(model.n_total)
     history = []
     for _ in range(n_steps):
-        history.append(model.contrast(model.focal_of(command, field)))
-        sensor, e_hat = sensor.estimate(model, command)
+        history.append(model.contrast(plant.field(command)))
+        sensor, e_hat = sensor.estimate(model, command, plant)
         controller, delta = controller.command_delta(e_hat)
         command = command + delta
     return command, jnp.stack(history), sensor, controller
@@ -100,8 +101,9 @@ class TestEFCController:
         path, field, mask = _setup()
         model = DarkZoneModel.build(path, 0, mask, jacobian_field=field)
         controller = EFCController.build(model, gain=0.5, regularization=1e-6)
-        sensor = OracleEstimator(input_field=field)
-        _, history, _, _ = _run(model, field, sensor, controller, 20)
+        sensor = OracleEstimator()
+        plant = Plant.build(path, field, 0)
+        _, history, _, _ = _run(plant, model, sensor, controller, 20)
         assert float(history[-1]) < 1e-3 * float(history[0])
 
 
@@ -113,6 +115,7 @@ def _two_pixel_model(pixel_weights, spectrum=(1.0,)):
     response = jnp.tile(jnp.eye(2, dtype=complex), (spectrum.size, 1))
     return DarkZoneModel(
         path=OpticalPath(stages=()),
+        design_field=None,
         indices=(),
         split_points=(),
         mask=jnp.ones((1, 2), dtype=bool),
@@ -174,13 +177,14 @@ class TestStrokeMinController:
     def test_meets_target_with_less_stroke_than_efc(self):
         path, field, mask = _setup()
         model = DarkZoneModel.build(path, 0, mask, jacobian_field=field)
-        sensor = OracleEstimator(input_field=field)
+        sensor = OracleEstimator()
+        plant = Plant.build(path, field, 0)
         initial = float(model.contrast(model.focal_of(jnp.zeros(model.n_total), field)))
         target = 0.05 * initial
         efc = EFCController.build(model, gain=1.0, regularization=1e-9)
         stroke = StrokeMinController.build(model, target_contrast=target)
-        cmd_efc, hist_efc, _, _ = _run(model, field, sensor, efc, 8)
-        cmd_stroke, hist_stroke, _, _ = _run(model, field, sensor, stroke, 8)
+        cmd_efc, hist_efc, _, _ = _run(plant, model, sensor, efc, 8)
+        cmd_stroke, hist_stroke, _, _ = _run(plant, model, sensor, stroke, 8)
         assert float(hist_stroke[-1]) < 1.5 * target  # reaches the target
         # The dual objective: less command for a bounded contrast.
         assert float(jnp.linalg.norm(cmd_stroke)) < float(jnp.linalg.norm(cmd_efc))
@@ -192,13 +196,14 @@ class TestPredictiveController:
     def test_alpha_zero_matches_efc(self):
         path, field, mask = _setup()
         model = DarkZoneModel.build(path, 0, mask, jacobian_field=field)
-        sensor = OracleEstimator(input_field=field)
+        sensor = OracleEstimator()
+        plant = Plant.build(path, field, 0)
         efc = EFCController.build(model, gain=0.5, regularization=1e-6)
         pred = PredictiveController.build(
             model, gain=0.5, regularization=1e-6, alpha=0.0
         )
-        _, hist_efc, _, _ = _run(model, field, sensor, efc, 6)
-        _, hist_pred, _, _ = _run(model, field, sensor, pred, 6)
+        _, hist_efc, _, _ = _run(plant, model, sensor, efc, 6)
+        _, hist_pred, _, _ = _run(plant, model, sensor, pred, 6)
         np.testing.assert_allclose(
             np.asarray(hist_pred), np.asarray(hist_efc), rtol=1e-12
         )
@@ -229,20 +234,15 @@ class TestKalmanEstimatorState:
             0.5 * jnp.ones(model.n_total).at[0].set(1.0),
             0.5 * jnp.ones(model.n_total).at[1].set(1.0),
         ]
-        sensor = KalmanEstimator.build(
-            model,
-            input_field=field,
-            model_field=field,
-            probes=probes,
-            probe_dm=0,
-        )
+        sensor = KalmanEstimator.build(model, probes=probes)
+        plant = Plant.build(path, field, 0)
         command = jnp.zeros(model.n_total)
-        sensor2, _ = sensor.estimate(model, command)
+        sensor2, _ = sensor.estimate(model, command, plant)
         assert int(sensor2.step_index) == 1
         np.testing.assert_allclose(
             np.asarray(sensor2.last_command), np.asarray(command)
         )
-        sensor3, _ = sensor2.estimate(model, command + 0.01)
+        sensor3, _ = sensor2.estimate(model, command + 0.01, plant)
         assert int(sensor3.step_index) == 2
 
 
@@ -331,7 +331,7 @@ _LEAF_CASES = {
     ),
     "matrix_free": (
         lambda cast: MatrixFreeEFCController(
-            None, None, jnp.zeros(2), cast(0.5), 1e-6, 10, 1e-6
+            None, jnp.zeros(2), cast(0.5), 1e-6, 10, 1e-6
         ),
         ["gain"],
     ),
@@ -343,7 +343,7 @@ _LEAF_CASES = {
         ["alpha"],
     ),
     "kalman": (
-        lambda cast: KalmanEstimator(None, (), 0, jnp.zeros(2), None, None, 0),
+        lambda cast: KalmanEstimator(None, (), 0, jnp.zeros(2)),
         ["step_index"],
     ),
     "hwo_sim": (

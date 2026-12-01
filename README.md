@@ -114,6 +114,7 @@ elsewhere, so it is not run here.
 import coronagraphoto as cp
 from hwoutils.epoch import Epoch
 
+from tiptilt import Plant
 from tiptilt.control import DarkZoneModel, EFCController
 from tiptilt.maintenance import maintained_residual_field
 from tiptilt.sensing import OracleEstimator
@@ -122,14 +123,14 @@ epoch = Epoch(2451545.0)
 model = DarkZoneModel.build(
     path, 1, mask, jacobian_field=field, operating_point=command0
 )
+plant = Plant.build(path, field, 1, drift=drift, drift_stage=0)
 residual, history = maintained_residual_field(
+    plant,
     model,
     EFCController.build(model, gain=0.7, regularization=1e-9),
-    OracleEstimator(field),
-    drift=drift,
+    OracleEstimator(),
     command0=command0,
     epoch=epoch,
-    drift_stage=0,
     n_steps=6,
     dt_s=1.0,
 )

@@ -19,6 +19,7 @@ from physicaloptix import (
 
 from tiptilt.control import DarkZoneModel, EFCController, close_dark_hole
 from tiptilt.maintenance import maintain_dark_hole, make_detector
+from tiptilt.plant import Plant
 from tiptilt.sensing import OracleEstimator, PairwiseEstimator, probe_set
 
 WL = 500.0
@@ -94,15 +95,26 @@ def _dig(path, field, mask, *, n_steps):
     """Dig the hole cold with the oracle loop: ``(command, history)``."""
     model = DarkZoneModel.build(path, 1, mask, jacobian_field=field)
     return close_dark_hole(
+        Plant.build(path, field, 1),
         model,
         EFCController.build(model, gain=0.6, regularization=1e-8),
-        OracleEstimator(field),
+        OracleEstimator(),
         n_steps=n_steps,
     )
 
 
 def _maintain(
-    path, field, mask, *, gain, command0, linearize=True, probes=None, **loop
+    path,
+    field,
+    mask,
+    *,
+    gain,
+    command0,
+    drift,
+    drift_stage,
+    linearize=True,
+    probes=None,
+    **loop,
 ):
     """The maintenance loop on an oracle, or on a pairwise sensor given probes."""
     model = DarkZoneModel.build(
@@ -113,11 +125,14 @@ def _maintain(
         operating_point=command0 if linearize else None,
     )
     controller = EFCController.build(model, gain=gain, regularization=1e-8)
+    plant = Plant.build(path, field, 1, drift=drift, drift_stage=drift_stage)
     if probes is None:
-        sensor = OracleEstimator(field)
+        sensor = OracleEstimator()
     else:
-        sensor = PairwiseEstimator(field, field, tuple(probes), 1, regularization=1e-8)
-    return maintain_dark_hole(model, controller, sensor, command0=command0, **loop)
+        sensor = PairwiseEstimator(tuple(probes), regularization=1e-8)
+    return maintain_dark_hole(
+        plant, model, controller, sensor, command0=command0, **loop
+    )
 
 
 @pytest.mark.float64_only(reason="wavefront control")

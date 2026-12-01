@@ -11,17 +11,19 @@ The control problem factors onto two symmetric seams sharing one currency:
 - ``AbstractController``: ``command_delta(estimate) -> (new_self, delta)``.
   Stateless laws (EFC / stroke minimization) return themselves unchanged;
   stateful ones (a predictive AR feed-forward) advance their state.
-- ``AbstractEstimator`` (in ``tiptilt.sensing``): ``estimate(model,
-  command, key) -> (new_self, e_hat)``, the measurement half.
+- ``AbstractEstimator`` (in ``tiptilt.sensing``): ``estimate(model, command,
+  plant, key) -> (new_self, e_hat)``, the measurement half.
 
-``close_dark_hole`` is a thin driver over these seams: it takes the model, the
-controller and the estimator as objects, and reads the true field from the
-estimator. The oracle loop is a ``lax.scan`` with ONE
-propagation per step (read the true field, correct); the estimated and
-relinearizing loops are Python-unrolled (probing is a multi-propagation,
-keyed-noise step). Every propagation is pure, so the loops differentiate
-through the feedback.
+``close_dark_hole`` is a thin driver over these seams: it takes the ``Plant``
+(the truth: path, entrance field, detector, drift), the model, the controller
+and the estimator as objects, and scores the loop on the plant. The oracle loop
+is a ``lax.scan`` with ONE propagation per step (read the true field, correct);
+the estimated and relinearizing loops are Python-unrolled (probing is a
+multi-propagation, keyed-noise step). Every propagation is pure, so the loops
+differentiate through the feedback.
 """
+
+from itertools import pairwise
 
 import equinox as eqx
 import jax
@@ -29,15 +31,10 @@ import jax.numpy as jnp
 from hwoutils.leaves import as_complex_leaf, as_float_leaf
 from hwoutils.precision import like, require_float64
 from jaxtyping import Array
-from physicaloptix import PhaseScreen
 
 from tiptilt._loop import _closed_loop
+from tiptilt.plant import Plant, apply_command, command_layout
 from tiptilt.sensing import AbstractEstimator, OracleEstimator
-
-
-def as_indices(dm_indices):
-    """Normalize one stage index or a sequence of them to a tuple."""
-    return (dm_indices,) if isinstance(dm_indices, int) else tuple(dm_indices)
 
 
 class DarkZoneModel(eqx.Module):
@@ -60,7 +57,10 @@ class DarkZoneModel(eqx.Module):
     caller may be carrying posterior probability mass and want it readable).
 
     Attributes:
-        path: The optical path (commands applied by ``set_commands``).
+        path: The DESIGN optical path (commands applied by ``set_commands``).
+        design_field: The design entrance field the Jacobian was built on and
+            the probe model propagates (the unaberrated pupil for an honest
+            loop; the true field for an oracle).
         indices: DM stage indices, in command-stacking order.
         split_points: Cumulative mode counts carving the stacked command.
         mask: Boolean dark-zone mask.
@@ -73,6 +73,7 @@ class DarkZoneModel(eqx.Module):
     """
 
     path: eqx.Module
+    design_field: eqx.Module
     indices: tuple = eqx.field(static=True)
     split_points: tuple = eqx.field(static=True)
     mask: Array
@@ -90,20 +91,44 @@ class DarkZoneModel(eqx.Module):
 
     def set_commands(self, command):
         """The path with the stacked ``command`` split onto its mirrors."""
-        chunks = jnp.split(command, list(self.split_points))
-        return eqx.tree_at(
-            lambda path: tuple(path.stages[i].op for i in self.indices),
-            self.path,
-            tuple(
-                self.path.stages[i].op.with_command(chunk)
-                for i, chunk in zip(self.indices, chunks, strict=True)
-            ),
-        )
+        return apply_command(self.path, self.indices, self.split_points, command)
 
     def focal_of(self, command, field):
         """The focal data for a command applied to a given entrance field."""
         out, _ = self.set_commands(command).propagate(field)
         return out.data
+
+    def focal(self, command):
+        """The design focal data: ``design_field`` through the design path."""
+        return self.focal_of(command, self.design_field)
+
+    def embed_command(self, coefficients, stage):
+        """A stacked command that is ``coefficients`` on one mirror, zero elsewhere.
+
+        Args:
+            coefficients: The mirror's own command vector.
+            stage: Stage index of that mirror (one of ``indices``).
+
+        Returns:
+            The vector of length ``n_total``; use it to build probes for a
+            model with more than one mirror.
+
+        Raises:
+            ValueError: If ``stage`` is not a commanded mirror or the length
+                does not match that mirror.
+        """
+        if stage not in self.indices:
+            raise ValueError(f"stage {stage} is not one of the model's mirrors")
+        position = self.indices.index(stage)
+        edges = (0, *self.split_points, self.n_total)
+        start, stop = edges[position], edges[position + 1]
+        coefficients = as_float_leaf(coefficients)
+        if coefficients.shape != (stop - start,):
+            raise ValueError(
+                f"stage {stage} takes {stop - start} coefficients, got "
+                f"shape {coefficients.shape}"
+            )
+        return jnp.zeros(self.n_total).at[start:stop].set(coefficients)
 
     def dark_zone_unweighted(self, data):
         """Flattened complex dark-zone vector, unweighted (mono or stacked)."""
@@ -145,9 +170,9 @@ class DarkZoneModel(eqx.Module):
                 ``PhaseScreen`` deformable mirrors.
             dm_indices: A stage index or tuple of stage indices.
             dark_zone_mask: Boolean focal-plane mask (static).
-            jacobian_field: The entrance field the Jacobian is built on (the
-                DESIGN model for an honest loop; the true field for an
-                oracle).
+            jacobian_field: The entrance field the Jacobian is built on, kept as
+                ``design_field`` (the DESIGN field for an honest loop; the true
+                field for an oracle).
             operating_point: Stacked command to linearize at; defaults to
                 zeros (the dig-from-cold base point). A maintenance loop
                 passes the pre-dug command.
@@ -175,25 +200,12 @@ class DarkZoneModel(eqx.Module):
         require_float64(
             "DarkZoneModel.build", path, jacobian_field, operating_point, pixel_weights
         )
-        indices = as_indices(dm_indices)
-        for i in indices:
-            stage_op = path.stages[i].op
-            if not isinstance(stage_op, PhaseScreen):
-                raise TypeError(
-                    f"stage {i} is not a PhaseScreen deformable mirror; got "
-                    f"{type(stage_op).__name__}"
-                )
+        indices, split_points = command_layout(path, dm_indices)
         mask = jnp.asarray(dark_zone_mask)
         if not bool(jnp.any(mask)):
             raise ValueError("dark_zone_mask selects no pixels")
 
-        mode_counts = [path.stages[i].op.command.size for i in indices]
-        n_total = sum(mode_counts)
-        split_points = []
-        running = 0
-        for count in mode_counts[:-1]:
-            running += count
-            split_points.append(running)
+        n_total = sum(path.stages[i].op.command.size for i in indices)
 
         spectrum = jacobian_field.spectrum
         weights = jnp.ones(1)
@@ -234,8 +246,9 @@ class DarkZoneModel(eqx.Module):
 
         model = cls(
             path=path,
+            design_field=jacobian_field,
             indices=indices,
-            split_points=tuple(split_points),
+            split_points=split_points,
             mask=mask,
             weights=weights,
             sqrt_weights=sqrt_weights,
@@ -311,7 +324,8 @@ class EFCController(AbstractController):
         """The EFC law for a dark-zone model.
 
         Args:
-            model: The ``DarkZoneModel`` (its ``g_dz`` is the plant).
+            model: The ``DarkZoneModel`` (its ``g_dz`` is the linear model of the
+                true system).
             gain: Loop gain.
             regularization: Positive Tikhonov term.
 
@@ -456,9 +470,9 @@ class MatrixFreeEFCController(AbstractController):
     backend initializes when driving this law at scale.
 
     Attributes:
-        model: The ``DarkZoneModel`` (its path, mask, and weights; ``g_dz``
-            may be empty).
-        field: The entrance field the linearization is taken on.
+        model: The ``DarkZoneModel`` (its path, design field, mask, and
+            weights; ``g_dz`` may be empty). The linearization is taken on its
+            design field.
         command: The stacked command the controller is linearized at.
         gain: Loop gain (a differentiable leaf).
         regularization: Positive Tikhonov term.
@@ -467,7 +481,6 @@ class MatrixFreeEFCController(AbstractController):
     """
 
     model: DarkZoneModel
-    field: eqx.Module
     command: Array = eqx.field(converter=as_float_leaf)
     gain: Array = eqx.field(converter=as_float_leaf)
     regularization: float = eqx.field(static=True)
@@ -479,7 +492,6 @@ class MatrixFreeEFCController(AbstractController):
         cls,
         model,
         *,
-        jacobian_field,
         gain,
         regularization,
         max_iterations=100,
@@ -489,8 +501,8 @@ class MatrixFreeEFCController(AbstractController):
         """The matrix-free EFC law for a dark-zone model.
 
         Args:
-            model: The ``DarkZoneModel`` (dense ``g_dz`` not required).
-            jacobian_field: The entrance field to linearize on.
+            model: The ``DarkZoneModel`` (dense ``g_dz`` not required); the law
+                linearizes on its ``design_field``.
             gain: Loop gain.
             regularization: Positive Tikhonov term.
             max_iterations: Conjugate-gradient iteration cap per solve.
@@ -504,7 +516,6 @@ class MatrixFreeEFCController(AbstractController):
         require_float64(
             "MatrixFreeEFCController.build",
             model,
-            jacobian_field,
             operating_point,
             gain,
             regularization,
@@ -517,7 +528,6 @@ class MatrixFreeEFCController(AbstractController):
         command = model.operating_point if operating_point is None else operating_point
         return cls(
             model=model,
-            field=jacobian_field,
             command=command,
             gain=gain,
             regularization=float(regularization),
@@ -531,7 +541,7 @@ class MatrixFreeEFCController(AbstractController):
         return eqx.tree_at(lambda c: c.command, self, as_float_leaf(command))
 
     def _stacked(self, command):
-        data = self.model.focal_of(command, self.field)
+        data = self.model.focal(command)
         weighted = self.model.weighted_dark_zone(data)
         return jnp.concatenate([jnp.real(weighted), jnp.imag(weighted)])
 
@@ -613,22 +623,69 @@ class PredictiveController(AbstractController):
         return new_self, delta
 
 
-def close_dark_hole(model, controller, estimator, *, n_steps, key=None):
+def _require_pair(plant, model):
+    """Refuse a plant and a model that disagree on the command or the focal grid."""
+    if plant.n_total != model.n_total or plant.split_points != model.split_points:
+        raise ValueError(
+            "plant and model split the stacked command differently: the plant's "
+            f"mirrors take {_sizes(plant.split_points, plant.n_total)} modes, the "
+            f"model's {_sizes(model.split_points, model.n_total)}"
+        )
+    focal_shape = plant.focal_shape
+    if focal_shape[-2:] != model.mask.shape:
+        raise ValueError(
+            f"the plant's focal grid {focal_shape[-2:]} does not match the "
+            f"model's dark-zone mask {model.mask.shape}"
+        )
+
+
+def _sizes(split_points, total):
+    edges = (0, *split_points, total)
+    return tuple(b - a for a, b in pairwise(edges))
+
+
+def _check_loop_objects(plant, model, controller, estimator):
+    """Type-check the four loop objects and that the plant fits the model."""
+    if not isinstance(plant, Plant):
+        raise TypeError(
+            "plant must be a Plant such as Plant.build(path, input_field, "
+            f"dm_indices), got {plant!r}"
+        )
+    if not isinstance(model, DarkZoneModel):
+        raise TypeError(
+            "model must be a DarkZoneModel such as DarkZoneModel.build(path, "
+            f"dm_indices, mask, jacobian_field=field), got {model!r}"
+        )
+    if not isinstance(controller, AbstractController):
+        raise TypeError(
+            "controller must be an AbstractController such as "
+            f"EFCController.build(model, ...), got {controller!r}"
+        )
+    if not isinstance(estimator, AbstractEstimator):
+        raise TypeError(
+            "estimator must be an AbstractEstimator such as "
+            f"OracleEstimator(), got {estimator!r}"
+        )
+    _require_pair(plant, model)
+
+
+def close_dark_hole(plant, model, controller, estimator, *, n_steps, key=None):
     """Dig a dark hole with deformable mirrors by electric-field conjugation.
 
     Each step reads the dark-zone field through the ``estimator``, takes the
     command update from the ``controller`` and applies it to the stacked DM
-    command through each mirror's with_command method. The model, the
-    controller and the estimator are built by the caller, usually on one
-    :class:`DarkZoneModel` (the control Jacobian is constant to first order in
-    the small-signal dark-hole regime, so :class:`EFCController` linearizes
-    ONCE). The model owns the optical path, the mirrors, the dark-zone mask and
-    the pixel weights, so the loop cannot disagree with the controller about
-    them; the TRUE entrance field is ``estimator.input_field``, which the loop
-    also scores. Build the model, the controller (and a pairwise or Kalman
-    estimator's model) on the unaberrated design field so the loop floors on
-    the model mismatch instead of digging arbitrarily deep. The loop starts
-    from the zero command.
+    command through each mirror's with_command method. The plant, the model,
+    the controller and the estimator are built by the caller. The ``plant`` is
+    the truth: the true path, the true entrance field and the detector. The
+    ``model`` is the design: the design path, the dark-zone mask, the pixel
+    weights, the Jacobian and the design field. The controller (and a Kalman
+    estimator) are built on the model (the control Jacobian is constant to
+    first order in the small-signal dark-hole regime, so
+    :class:`EFCController` linearizes ONCE). The loop scores itself as
+    ``model.contrast(plant.field(command))``, so the metric is the model's and
+    the field is the plant's. Build the model on the unaberrated design field
+    so the loop floors on the model mismatch instead of digging arbitrarily
+    deep. The loop starts from the zero command.
 
     With an :class:`OracleEstimator`, the loop is a differentiable ``lax.scan``
     with ONE propagation per step, and the controller is carried through the
@@ -659,19 +716,20 @@ def close_dark_hole(model, controller, estimator, *, n_steps, key=None):
     reads a per-sub-band image).
 
     Args:
-        model: The ``DarkZoneModel`` of the loop: path, DM stages, dark-zone
-            mask and pixel weights. The controller (and a Kalman estimator)
-            are built on it. The estimators read its mask and commands, and
-            the loop scores its contrast.
+        plant: The ``Plant`` of the loop: true path, true entrance field and
+            detector. Its mirrors must split the stacked command like the
+            model's, and its focal grid must match the model's mask.
+        model: The ``DarkZoneModel`` of the loop: design path, DM stages,
+            design field, dark-zone mask and pixel weights. The controller
+            (and a Kalman estimator) are built on it.
         controller: An ``AbstractController`` built on that model, for example
             ``EFCController.build(model, gain=..., regularization=...)``.
-        estimator: An ``AbstractEstimator`` carrying the true ``input_field``,
-            for example ``OracleEstimator(input_field)`` (read the true
-            field), ``PairwiseEstimator`` (probe images, a full probe set
-            every step) or ``KalmanEstimator.build`` (recursive, one probe
-            pair per step).
+        estimator: An ``AbstractEstimator``, for example ``OracleEstimator()``
+            (read the true field), ``PairwiseEstimator`` (probe images, a full
+            probe set every step) or ``KalmanEstimator.build`` (recursive, one
+            probe pair per step).
         n_steps: Number of control iterations.
-        key: PRNG key for the estimator's detector, split per step.
+        key: PRNG key for the plant's detector, split per step.
 
     Returns:
         ``(command, dark_zone_history)``: the final stacked DM command (the DMs'
@@ -679,26 +737,14 @@ def close_dark_hole(model, controller, estimator, *, n_steps, key=None):
         dark-zone intensity at each iteration.
 
     Raises:
-        TypeError: If ``model``, ``controller`` or ``estimator`` is not a
-            ``DarkZoneModel``, ``AbstractController`` or ``AbstractEstimator``.
+        TypeError: If ``plant``, ``model``, ``controller`` or ``estimator`` is
+            not a ``Plant``, ``DarkZoneModel``, ``AbstractController`` or
+            ``AbstractEstimator``.
+        ValueError: If the plant and the model do not split the command alike
+            or do not share a focal grid.
     """
-    require_float64("close_dark_hole", model, controller, estimator)
-    if not isinstance(model, DarkZoneModel):
-        raise TypeError(
-            "model must be a DarkZoneModel such as DarkZoneModel.build(path, "
-            f"dm_indices, mask, jacobian_field=field), got {model!r}"
-        )
-    if not isinstance(controller, AbstractController):
-        raise TypeError(
-            "controller must be an AbstractController such as "
-            f"EFCController.build(model, ...), got {controller!r}"
-        )
-    if not isinstance(estimator, AbstractEstimator):
-        raise TypeError(
-            "estimator must be an AbstractEstimator such as "
-            f"OracleEstimator(input_field), got {estimator!r}"
-        )
-    input_field = estimator.input_field
+    require_float64("close_dark_hole", plant, model, controller, estimator)
+    _check_loop_objects(plant, model, controller, estimator)
     relinearize = getattr(controller, "relinearize", None)
     command0 = jnp.zeros(model.n_total)
 
@@ -706,7 +752,7 @@ def close_dark_hole(model, controller, estimator, *, n_steps, key=None):
 
         def read_and_correct(state, _):
             command, law = state
-            data = model.focal_of(command, input_field)  # ONE oracle read
+            data = plant.field(command)  # ONE oracle read
             law, delta = law.command_delta(model.dark_zone_unweighted(data))
             return (command + delta, law), model.contrast(data)
 
@@ -718,7 +764,7 @@ def close_dark_hole(model, controller, estimator, *, n_steps, key=None):
     if isinstance(estimator, OracleEstimator):
 
         def relinearize_and_correct(command):
-            data = model.focal_of(command, input_field)  # ONE oracle read
+            data = plant.field(command)  # ONE oracle read
             _, delta = relinearize(command).command_delta(
                 model.dark_zone_unweighted(data)
             )
@@ -735,9 +781,9 @@ def close_dark_hole(model, controller, estimator, *, n_steps, key=None):
 
     def step(state, i):
         command, sensor, law = state
-        contrast = model.contrast(model.focal_of(command, input_field))
+        contrast = model.contrast(plant.field(command))
         sensor, e_hat = sensor.estimate(
-            model, command, key=None if keys is None else keys[i]
+            model, command, plant, key=None if keys is None else keys[i]
         )
         if relinearize is not None:
             law = law.relinearize(command)

@@ -47,6 +47,7 @@ from tiptilt.control import (
     close_dark_hole,
 )
 from tiptilt.maintenance import maintained_residual_field
+from tiptilt.plant import Plant
 from tiptilt.sensing import KalmanEstimator, OracleEstimator, PairwiseEstimator
 from tiptilt.speckle import TabulatedSpeckleField
 from tiptilt.testbed import (
@@ -92,7 +93,6 @@ def _close(p, estimator, *, matrix_free=False, detector=None, key=None):
     if matrix_free:
         controller = MatrixFreeEFCController.build(
             model,
-            jacobian_field=design,
             gain=p["gain"],
             regularization=p["regularization"],
             max_iterations=300,
@@ -102,26 +102,18 @@ def _close(p, estimator, *, matrix_free=False, detector=None, key=None):
         controller = EFCController.build(
             model, gain=p["gain"], regularization=p["regularization"]
         )
+    plant = Plant.build(p["path"], p["input_field"], p["dm_indices"], detector=detector)
     if estimator == "oracle":
-        sensor = OracleEstimator(p["input_field"])
+        sensor = OracleEstimator()
     elif estimator == "pairwise":
         sensor = PairwiseEstimator(
-            p["input_field"],
-            p["model_field"],
-            tuple(p["probes"]),
-            p["dm_indices"],
-            detector=detector,
-            regularization=p["regularization"],
+            tuple(p["probes"]), regularization=p["regularization"]
         )
     else:
-        sensor = KalmanEstimator.build(
-            model,
-            input_field=p["input_field"],
-            model_field=p["model_field"],
-            probes=p["probes"],
-            probe_dm=p["dm_indices"],
-        )
-    return close_dark_hole(model, controller, sensor, n_steps=p["n_steps"], key=key)
+        sensor = KalmanEstimator.build(model, probes=p["probes"])
+    return close_dark_hole(
+        plant, model, controller, sensor, n_steps=p["n_steps"], key=key
+    )
 
 
 def _residual_drift():
@@ -163,12 +155,18 @@ def _maintained_residual():
         jacobian_field=q["input_field"],
         operating_point=q["command0"],
     )
-    field, history = maintained_residual_field(
-        model,
-        EFCController.build(model, gain=q["gain"], regularization=q["regularization"]),
-        OracleEstimator(q["input_field"]),
+    plant = Plant.build(
+        q["path"],
+        q["input_field"],
+        q["dm_indices"],
         drift=_residual_drift(),
         drift_stage=q["drift_stage"],
+    )
+    field, history = maintained_residual_field(
+        plant,
+        model,
+        EFCController.build(model, gain=q["gain"], regularization=q["regularization"]),
+        OracleEstimator(),
         n_steps=4,
         dt_s=10.0,
         epoch=Epoch(),

@@ -1,0 +1,238 @@
+"""The plant owns the truth: measurement access, drift and the plant-model pairing."""
+
+import equinox as eqx
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from tiptilt.control import DarkZoneModel, EFCController, close_dark_hole
+from tiptilt.maintenance import maintain_dark_hole
+from tiptilt.plant import Plant
+from tiptilt.sensing import (
+    AbstractEstimator,
+    KalmanEstimator,
+    OracleEstimator,
+    PairwiseEstimator,
+    probe_measurement,
+)
+from tiptilt.testbed import dig_from_cold, hold_against_drift, one_dm_vs_two_dm
+
+pytestmark = pytest.mark.float64_only(reason="wavefront control")
+
+
+class FieldlessPlant(Plant):
+    """A plant whose true field cannot be read, only measured."""
+
+    def field(self, command):
+        raise AssertionError("an honest estimator read the true field")
+
+
+def _dig_objects(plant_cls=Plant):
+    p = dig_from_cold(n_steps=3).params
+    model = DarkZoneModel.build(
+        p["path"],
+        p["dm_indices"],
+        p["mask"],
+        jacobian_field=p["model_field"],
+    )
+    plant = plant_cls.build(p["path"], p["input_field"], p["dm_indices"])
+    return p, model, plant
+
+
+def _maintain_objects():
+    q = hold_against_drift(n_steps=3).params
+    model = DarkZoneModel.build(
+        q["path"],
+        q["dm_indices"],
+        q["mask"],
+        jacobian_field=q["input_field"],
+        operating_point=q["command0"],
+    )
+    plant = Plant.build(
+        q["path"],
+        q["input_field"],
+        q["dm_indices"],
+        drift=q["drift"],
+        drift_stage=q["drift_stage"],
+    )
+    return q, model, plant
+
+
+@pytest.mark.parametrize("estimator", ["pairwise", "kalman"])
+def test_a_non_oracle_estimator_measures_only_through_intensity(estimator):
+    """Fails if a probing estimator reads the plant's true field.
+
+    The plant here raises from ``field``; the estimators must still run, which
+    proves they reach the truth only through ``intensity``.
+    """
+    p, model, plant = _dig_objects(FieldlessPlant)
+    probes = tuple(p["probes"])
+    if estimator == "pairwise":
+        sensor = PairwiseEstimator(probes)
+    else:
+        sensor = KalmanEstimator.build(model, probes=probes)
+    command = jnp.zeros(model.n_total)
+    sensor, e_hat = sensor.estimate(model, command, plant)
+    assert e_hat.shape == (int(jnp.sum(model.mask)),)
+    with pytest.raises(AssertionError, match="true field"):
+        OracleEstimator().estimate(model, command, plant)
+
+
+def test_the_oracle_holds_nothing():
+    """Fails if the oracle regains a field of its own."""
+    assert jax.tree.leaves(OracleEstimator()) == []
+
+
+def test_intensity_is_the_modulus_squared_of_the_field_through_the_detector():
+    """Fails if the plant's measurement departs from its true field."""
+    _p, model, plant = _dig_objects()
+    command = 0.1 * jnp.ones(model.n_total)
+    np.testing.assert_array_equal(
+        np.asarray(plant.intensity(command)),
+        np.asarray(jnp.abs(plant.field(command)) ** 2),
+    )
+    noisy = Plant.build(
+        plant.path,
+        plant.input_field,
+        plant.indices,
+        detector=lambda image, key: image + 1.0,
+    )
+    np.testing.assert_array_equal(
+        np.asarray(noisy.intensity(command)),
+        np.asarray(jnp.abs(plant.field(command)) ** 2 + 1.0),
+    )
+
+
+def test_at_advances_only_the_plants_drift_screen():
+    """Fails if advancing the drift touches the original plant or the model."""
+    q, model, plant = _maintain_objects()
+    later = plant.at(0.0)
+    screen = later.path.stages[q["drift_stage"]].op.command
+    assert float(jnp.max(jnp.abs(screen))) > 0.0
+    assert (
+        float(jnp.max(jnp.abs(plant.path.stages[q["drift_stage"]].op.command))) == 0.0
+    )
+    assert (
+        float(jnp.max(jnp.abs(model.path.stages[q["drift_stage"]].op.command))) == 0.0
+    )
+    still = Plant.build(q["path"], q["input_field"], q["dm_indices"])
+    assert still.at(1.0) is still
+
+
+class _Spy(AbstractEstimator):
+    """Logs the drift screens the model and the plant carry, then delegates."""
+
+    inner: AbstractEstimator
+    log: list = eqx.field(static=True)
+
+    def estimate(self, model, command, plant, *, key=None):
+        self.log.append(
+            (
+                np.asarray(model.path.stages[0].op.command),
+                np.asarray(plant.path.stages[0].op.command),
+            )
+        )
+        inner, e_hat = self.inner.estimate(model, command, plant, key=key)
+        return eqx.tree_at(lambda spy: spy.inner, self, inner), e_hat
+
+
+@pytest.mark.parametrize("estimator", ["pairwise", "kalman"])
+def test_maintenance_keeps_the_probe_model_on_the_undrifted_design(estimator):
+    """Fails if a probing estimator in the maintenance loop sees the drift.
+
+    The estimator is handed the design model unchanged, so its probe model (the
+    design field through the design path) carries the undrifted drift screen
+    while the plant carries the drifted one. Before the plant owned the truth,
+    the driver handed the estimator a model view with the drift screen
+    advanced, so the probe model was propagated through the drifted path.
+    """
+    q, model, plant = _maintain_objects()
+    probes = tuple(dig_from_cold(n_steps=1).params["probes"])
+    inner = (
+        PairwiseEstimator(probes)
+        if estimator == "pairwise"
+        else KalmanEstimator.build(model, probes=probes)
+    )
+    log = []
+    maintain_dark_hole(
+        plant,
+        model,
+        EFCController.build(model, gain=q["gain"], regularization=q["regularization"]),
+        _Spy(inner, log),
+        n_steps=3,
+        dt_s=q["dt_s"],
+        command0=q["command0"],
+    )
+    assert len(log) == 3
+    for design_screen, true_screen in log:
+        np.testing.assert_array_equal(design_screen, 0.0)
+        assert float(np.max(np.abs(true_screen))) > 0.0
+
+
+def test_probe_field_does_not_depend_on_the_drift():
+    """Fails if the probe model changes when the plant drifts."""
+    q, model, plant = _maintain_objects()
+    probe = dig_from_cold(n_steps=1).params["probes"][0]
+    command = q["command0"]
+    still, _ = probe_measurement(plant, model, command, probe)
+    drifted, _ = probe_measurement(plant.at(0.0), model, command, probe)
+    np.testing.assert_array_equal(np.asarray(still), np.asarray(drifted))
+    # the measured difference image does see the drift
+    _, diff_still = probe_measurement(plant, model, command, probe)
+    _, diff_drifted = probe_measurement(plant.at(0.0), model, command, probe)
+    assert float(jnp.max(jnp.abs(diff_still - diff_drifted))) > 0.0
+
+
+def test_drivers_refuse_a_plant_that_does_not_fit_the_model():
+    """Fails if a plant with another command layout or focal grid is accepted."""
+    p, model, plant = _dig_objects()
+    controller = EFCController.build(model, gain=0.5, regularization=1e-8)
+    other = hold_against_drift(n_steps=1).params
+    wrong_layout = Plant.build(other["path"], other["input_field"], (0, 1))
+    with pytest.raises(ValueError, match="split the stacked command"):
+        close_dark_hole(wrong_layout, model, controller, OracleEstimator(), n_steps=1)
+    small = DarkZoneModel.build(
+        p["path"],
+        p["dm_indices"],
+        jnp.pad(p["mask"], 1, constant_values=True),
+        jacobian_field=p["model_field"],
+        materialize_jacobian=False,
+    )
+    with pytest.raises(ValueError, match="focal grid"):
+        close_dark_hole(plant, small, controller, OracleEstimator(), n_steps=1)
+    with pytest.raises(TypeError, match="Plant"):
+        close_dark_hole(model, model, controller, OracleEstimator(), n_steps=1)
+
+
+def test_a_drift_law_needs_its_stage():
+    """Fails if a plant accepts a drift law without the stage that carries it."""
+    q = hold_against_drift(n_steps=1).params
+    with pytest.raises(ValueError, match="together"):
+        Plant.build(q["path"], q["input_field"], 1, drift=q["drift"])
+    with pytest.raises(TypeError, match="PhaseScreen"):
+        Plant.build(q["path"], q["input_field"], 1, drift=q["drift"], drift_stage=2)
+
+
+def test_embed_command_places_a_mirror_and_refuses_a_stranger():
+    """Fails if a single mirror's coefficients land on the wrong mirror."""
+    scenario = one_dm_vs_two_dm(n_steps=1)["two_dm"].params
+    model = DarkZoneModel.build(
+        scenario["path"],
+        scenario["dm_indices"],
+        scenario["mask"],
+        jacobian_field=scenario["input_field"],
+        materialize_jacobian=False,
+    )
+    n = model.n_total // 2
+    coefficients = jnp.arange(1.0, n + 1)
+    first = model.embed_command(coefficients, 0)
+    second = model.embed_command(coefficients, 2)
+    np.testing.assert_array_equal(np.asarray(first[:n]), np.asarray(coefficients))
+    np.testing.assert_array_equal(np.asarray(first[n:]), 0.0)
+    np.testing.assert_array_equal(np.asarray(second[n:]), np.asarray(coefficients))
+    np.testing.assert_array_equal(np.asarray(second[:n]), 0.0)
+    with pytest.raises(ValueError, match="not one of the model's mirrors"):
+        model.embed_command(coefficients, 1)
+    with pytest.raises(ValueError, match="coefficients"):
+        model.embed_command(coefficients[:-1], 0)

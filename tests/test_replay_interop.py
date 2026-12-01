@@ -23,7 +23,7 @@ from optixstuff.coronagraph import AbstractTableCoronagraph
 from optixstuff.grids import Image, Measure, PixelGrid, SkyOrientation, resample
 from optixstuff.spectral import Band
 from skyscapes.scene import FlatStar, Scene
-from test_residual_export import COMMON, WL, _dug_command0, _loop, _ramp_drift, _setup
+from test_residual_export import COMMON, WL, _dug_command0, _loop, _setup
 
 from tiptilt.maintenance import maintained_residual_field
 from tiptilt.speckle import TabulatedSpeckleField
@@ -112,7 +112,7 @@ def world():
     """The residual, an antiphase table, and an observatory around a floor."""
     path, entrance, mask = _setup()
     command0 = _dug_command0(path, entrance, mask)
-    kwargs = dict(drift=_ramp_drift(), epoch=HARDWARE_EPOCH, **COMMON)
+    kwargs = dict(epoch=HARDWARE_EPOCH, **COMMON)
     closed, _ = maintained_residual_field(
         *_loop(path, entrance, mask, command0=command0), **kwargs
     )

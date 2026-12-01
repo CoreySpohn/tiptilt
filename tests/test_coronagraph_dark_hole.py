@@ -28,6 +28,7 @@ from tiptilt import (
     EFCController,
     OracleEstimator,
     PairwiseEstimator,
+    Plant,
     close_dark_hole,
     probe_set,
 )
@@ -95,9 +96,10 @@ class TestCoronagraphDarkHole:
         path, _dm, input_field, _model_field, mask = _vortex_path()
         model = DarkZoneModel.build(path, 0, mask, jacobian_field=input_field)
         _, history = close_dark_hole(
+            Plant.build(path, input_field, 0),
             model,
             EFCController.build(model, gain=0.5, regularization=1e-8),
-            OracleEstimator(input_field),
+            OracleEstimator(),
             n_steps=15,
         )
         # Perfect knowledge carves the region deep: orders of magnitude.
@@ -109,11 +111,10 @@ class TestCoronagraphDarkHole:
         probes = probe_set(dm, amplitude_nm=2.0, n_probes=4)
         model = DarkZoneModel.build(path, 0, mask, jacobian_field=model_field)
         _, history = close_dark_hole(
+            Plant.build(path, input_field, 0),
             model,
             EFCController.build(model, gain=0.4, regularization=1e-6),
-            PairwiseEstimator(
-                input_field, model_field, tuple(probes), 0, regularization=0.0
-            ),
+            PairwiseEstimator(tuple(probes), regularization=0.0),
             n_steps=18,
         )
         # The honest loop digs a real hole; depth floors on the model mismatch.

@@ -54,6 +54,7 @@ from tiptilt.multichannel import (
     run_multichannel,
     shared_dm_command,
 )
+from tiptilt.plant import Plant
 from tiptilt.sensing import (
     AbstractEstimator,
     KalmanEstimator,
@@ -118,6 +119,7 @@ __all__ = [
     "MultiChannelModel",
     "OracleEstimator",
     "PairwiseEstimator",
+    "Plant",
     "PredictiveController",
     "RunResult",
     "Scenario",

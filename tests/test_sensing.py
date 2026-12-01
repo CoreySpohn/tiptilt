@@ -16,6 +16,8 @@ from physicaloptix import (
 )
 from physicaloptix.stats import dark_zone_mask
 
+from tiptilt.control import DarkZoneModel
+from tiptilt.plant import Plant
 from tiptilt.sensing import (
     KalmanFieldEstimator,
     estimate_field_pairwise,
@@ -161,6 +163,13 @@ class TestKalmanEstimator:
         assert tr2 < tr1
 
 
+def _model(path, mask, design_field):
+    """The single-mirror dark-zone model whose design field is ``design_field``."""
+    return DarkZoneModel.build(
+        path, 0, mask, jacobian_field=design_field, materialize_jacobian=False
+    )
+
+
 class TestEstimateFieldThroughPath:
     def _aberrated_input(self, aperture, xg, yg, wl):
         opd = (
@@ -187,7 +196,9 @@ class TestEstimateFieldThroughPath:
         path, dm_basis, input_field, _, mask, focal_data = self._setup()
         e_true = focal_data[mask]
         probes = probe_set(dm_basis, amplitude_nm=2.0, n_probes=4)
-        e_hat = estimate_field_pairwise(path, input_field, 0, probes, mask)
+        plant = Plant.build(path, input_field, 0)
+        model = _model(path, mask, input_field)
+        e_hat = estimate_field_pairwise(plant, model, jnp.zeros(model.n_total), probes)
         err = float(jnp.max(jnp.abs(e_hat - e_true)))
         assert err < 0.03 * float(jnp.max(jnp.abs(e_true)))
 
@@ -198,9 +209,9 @@ class TestEstimateFieldThroughPath:
         path, dm_basis, input_field, model_field, mask, focal_data = self._setup()
         e_true = focal_data[mask]
         probes = probe_set(dm_basis, amplitude_nm=2.0, n_probes=4)
-        e_hat = estimate_field_pairwise(
-            path, input_field, 0, probes, mask, model_field=model_field
-        )
+        plant = Plant.build(path, input_field, 0)
+        model = _model(path, mask, model_field)
+        e_hat = estimate_field_pairwise(plant, model, jnp.zeros(model.n_total), probes)
         err = float(jnp.max(jnp.abs(e_hat - e_true)))
         assert err < 0.15 * float(jnp.max(jnp.abs(e_true)))
 
@@ -214,27 +225,31 @@ class TestEstimateFieldThroughPath:
         scale = float(jnp.max(jnp.abs(e_true)))
         peak = float(jnp.max(jnp.abs(focal_data) ** 2))
         probes = probe_set(dm_basis, amplitude_nm=3.0, n_probes=6)
+        model = _model(path, mask, input_field)
 
         def mean_error(flux):
-            detector = make_detector(
-                wavelength_nm=500.0,
-                detector_model=Detector(
-                    pixel_scale_arcsec=0.01, shape=focal_data.shape
+            plant = Plant.build(
+                path,
+                input_field,
+                0,
+                detector=make_detector(
+                    wavelength_nm=500.0,
+                    detector_model=Detector(
+                        pixel_scale_arcsec=0.01, shape=focal_data.shape
+                    ),
+                    flux=flux,
+                    reference_peak=peak,
                 ),
-                flux=flux,
-                reference_peak=peak,
             )
 
             errs = []
             for s in range(8):
                 e_hat = estimate_field_pairwise(
-                    path,
-                    input_field,
-                    0,
+                    plant,
+                    model,
+                    jnp.zeros(model.n_total),
                     probes,
-                    mask,
                     key=jax.random.PRNGKey(s),
-                    detector=detector,
                 )
                 errs.append(float(jnp.max(jnp.abs(e_hat - e_true))))
             return float(np.mean(errs))

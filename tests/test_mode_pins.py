@@ -8,10 +8,11 @@ stateful ``PredictiveController`` and a ``StrokeMinController``. The references
 are in ``data/mode_pins.npz`` (float64 lane).
 
 The references were made by the loop drivers as they stood before the driver
-took the model and read the truth field from the estimator, so they check that
-change as well. The predictive reference comes from the seams driven by hand
-(the unrolled route that carries the controller state), never from the oracle
-``lax.scan`` of that older driver, which dropped the controller state.
+took the model and read the truth field from the estimator, and they still hold
+now that the truth is a ``Plant``, so they check both changes. The predictive
+reference comes from the seams driven by hand (the unrolled route that carries
+the controller state), never from the oracle ``lax.scan`` of that older driver,
+which dropped the controller state.
 
 Bounds: ``ulps(N_ULPS, peak)`` for the keys that are direct linear algebra
 (a rerun on the Mac CPU build matches the references exactly). The commands of
@@ -61,6 +62,7 @@ from tiptilt.control import (
     StrokeMinController,
     close_dark_hole,
 )
+from tiptilt.plant import Plant
 from tiptilt.sensing import (
     KalmanEstimator,
     OracleEstimator,
@@ -86,7 +88,7 @@ STROKE_TARGET = 1e-8  # a target contrast the dig reaches, so the multiplier mov
 
 pytestmark = pytest.mark.float64_only(reason="wavefront control")
 
-Case = namedtuple("Case", "model controller estimator n_steps")
+Case = namedtuple("Case", "plant model controller estimator n_steps")
 
 
 def _band(field):
@@ -116,53 +118,57 @@ def _cases():
     field = _band(mono)
     model = DarkZoneModel.build(path, 0, mask, jacobian_field=field)
     cases["broadband_oracle"] = Case(
+        Plant.build(path, field, 0),
         model,
         EFCController.build(model, gain=0.5, regularization=1e-6),
-        OracleEstimator(field),
+        OracleEstimator(),
         4,
     )
 
     model = DarkZoneModel.build(path, 0, mask, jacobian_field=mono)
     cases["predictive"] = Case(
+        Plant.build(path, mono, 0),
         model,
         PredictiveController.build(model, gain=0.5, regularization=1e-6, alpha=1.0),
-        OracleEstimator(mono),
+        OracleEstimator(),
         6,
     )
     cases["strokemin"] = Case(
+        Plant.build(path, mono, 0),
         model,
         StrokeMinController.build(model, target_contrast=STROKE_TARGET),
-        OracleEstimator(mono),
+        OracleEstimator(),
         6,
     )
 
     path, mono, mask = _relay_setup()
     model = DarkZoneModel.build(path, (0, 2), mask, jacobian_field=mono)
     cases["two_dm_oracle"] = Case(
+        Plant.build(path, mono, (0, 2)),
         model,
         EFCController.build(model, gain=0.5, regularization=1e-7),
-        OracleEstimator(mono),
+        OracleEstimator(),
         4,
     )
 
     path, dm_basis, mono, model_mono, mask = _relay_estimated_setup()
     field, design = _band(mono), _band(model_mono)
-    probes = tuple(probe_set(dm_basis, amplitude_nm=2.0, n_probes=3))
     model = DarkZoneModel.build(path, (0, 2), mask, jacobian_field=design)
+    probes = tuple(
+        model.embed_command(probe, 0)
+        for probe in probe_set(dm_basis, amplitude_nm=2.0, n_probes=3)
+    )
     controller = EFCController.build(model, gain=0.4, regularization=1e-6)
+    plant = Plant.build(path, field, (0, 2))
     cases["two_dm_broadband_pairwise"] = Case(
+        plant,
         model,
         controller,
-        PairwiseEstimator(field, design, probes, 0, regularization=1e-6),
+        PairwiseEstimator(probes, regularization=1e-6),
         4,
     )
     cases["two_dm_broadband_kalman"] = Case(
-        model,
-        controller,
-        KalmanEstimator.build(
-            model, input_field=field, model_field=design, probes=probes, probe_dm=0
-        ),
-        4,
+        plant, model, controller, KalmanEstimator.build(model, probes=probes), 4
     )
 
     path, field, mask, _ = _weighted_setup()
@@ -173,20 +179,20 @@ def _cases():
         path, 0, mask, jacobian_field=field, pixel_weights=weights
     )
     cases["weighted_oracle"] = Case(
+        Plant.build(path, field, 0),
         model,
         EFCController.build(model, gain=0.5, regularization=1e-6),
-        OracleEstimator(field),
+        OracleEstimator(),
         4,
     )
     model = DarkZoneModel.build(
         path, 0, mask, jacobian_field=design, pixel_weights=weights
     )
     cases["weighted_kalman"] = Case(
+        Plant.build(path, field, 0),
         model,
         EFCController.build(model, gain=0.5, regularization=1e-6),
-        KalmanEstimator.build(
-            model, input_field=field, model_field=design, probes=probes, probe_dm=0
-        ),
+        KalmanEstimator.build(model, probes=probes),
         4,
     )
     return cases
@@ -194,13 +200,13 @@ def _cases():
 
 def hand_loop(case):
     """The seams driven by hand: the unrolled route that carries every state."""
-    model, law, sensor = case.model, case.controller, case.estimator
-    field = sensor.input_field
+    plant, model = case.plant, case.model
+    law, sensor = case.controller, case.estimator
     command = jnp.zeros(model.n_total)
     history = []
     for _ in range(case.n_steps):
-        history.append(model.contrast(model.focal_of(command, field)))
-        sensor, e_hat = sensor.estimate(model, command)
+        history.append(model.contrast(plant.field(command)))
+        sensor, e_hat = sensor.estimate(model, command, plant)
         law, delta = law.command_delta(e_hat)
         command = command + delta
     return command, jnp.stack(history)
@@ -216,7 +222,11 @@ def _histories():
     out = {}
     for name, case in _cases().items():
         command, history = close_dark_hole(
-            case.model, case.controller, case.estimator, n_steps=case.n_steps
+            case.plant,
+            case.model,
+            case.controller,
+            case.estimator,
+            n_steps=case.n_steps,
         )
         out[f"{name}_history"] = history
         out[f"{name}_command"] = command
