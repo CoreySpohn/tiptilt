@@ -29,8 +29,14 @@ from hwoutils.testing import PeakUlps, stored_reference
 from optixstuff import FocalResponse
 from optixstuff.grids import Frame, PixelGrid
 
-from tiptilt.control import close_dark_hole
+from tiptilt.control import (
+    DarkZoneModel,
+    EFCController,
+    MatrixFreeEFCController,
+    close_dark_hole,
+)
 from tiptilt.maintenance import maintained_residual_field
+from tiptilt.sensing import KalmanEstimator, OracleEstimator, PairwiseEstimator
 from tiptilt.speckle import TabulatedSpeckleField
 from tiptilt.testbed import (
     dig_from_cold,
@@ -54,25 +60,61 @@ def _noisy_detector(image, key):
     return image + 1e-8 * jax.random.normal(key, image.shape)
 
 
-def _close(p, estimator, *, matrix_free=False, noisy=False):
-    """The dig scenario through ``close_dark_hole``: ``(command, history)``."""
-    kwargs = {}
-    if estimator != "oracle":
-        kwargs = {"model_field": p["model_field"], "probes": p["probes"]}
-    if noisy:
-        kwargs |= {"detector": _noisy_detector, "key": jax.random.PRNGKey(3)}
+def _close(p, estimator, *, matrix_free=False, detector=None, key=None):
+    """The dig scenario through ``close_dark_hole``: ``(command, history)``.
+
+    Estimated loops build the controller and the estimator on the design
+    field (``model_field``); the oracle builds on the true field.
+    """
+    design = p["model_field"] if estimator != "oracle" else p["input_field"]
+    model = DarkZoneModel.build(
+        p["path"],
+        p["dm_indices"],
+        p["mask"],
+        jacobian_field=design,
+        materialize_jacobian=not matrix_free,
+    )
     if matrix_free:
-        kwargs |= {"jacobian": "matrix-free", "cg_iterations": 300, "cg_tol": 1e-9}
+        controller = MatrixFreeEFCController.build(
+            model,
+            jacobian_field=design,
+            gain=p["gain"],
+            regularization=p["regularization"],
+            max_iterations=300,
+            tol=1e-9,
+        )
+    else:
+        controller = EFCController.build(
+            model, gain=p["gain"], regularization=p["regularization"]
+        )
+    if estimator == "oracle":
+        sensor = OracleEstimator(p["input_field"])
+    elif estimator == "pairwise":
+        sensor = PairwiseEstimator(
+            p["input_field"],
+            p["model_field"],
+            tuple(p["probes"]),
+            p["dm_indices"],
+            detector=detector,
+            regularization=p["regularization"],
+        )
+    else:
+        sensor = KalmanEstimator.build(
+            model,
+            input_field=p["input_field"],
+            model_field=p["model_field"],
+            probes=p["probes"],
+            probe_dm=p["dm_indices"],
+        )
     return close_dark_hole(
         p["path"],
         p["input_field"],
         p["dm_indices"],
         p["mask"],
         n_steps=p["n_steps"],
-        gain=p["gain"],
-        regularization=p["regularization"],
-        estimator=estimator,
-        **kwargs,
+        controller=controller,
+        estimator=sensor,
+        key=key,
     )
 
 
@@ -100,7 +142,9 @@ def _close_variants():
     out["oracle_matrix_free"] = history
     out["oracle_matrix_free_command"] = command
     out["pairwise_matrix_free"] = _close(p, "pairwise", matrix_free=True)[1]
-    out["pairwise_noisy"] = _close(p, "pairwise", noisy=True)[1]
+    out["pairwise_noisy"] = _close(
+        p, "pairwise", detector=_noisy_detector, key=jax.random.PRNGKey(3)
+    )[1]
     return out
 
 

@@ -17,9 +17,9 @@ from physicaloptix import (
     Stage,
 )
 
-from tiptilt.control import close_dark_hole
+from tiptilt.control import DarkZoneModel, EFCController, close_dark_hole
 from tiptilt.maintenance import maintain_dark_hole, make_detector
-from tiptilt.sensing import probe_set
+from tiptilt.sensing import OracleEstimator, probe_set
 
 WL = 500.0
 _KS = [(3, 1), (3, 0), (2, 1), (4, 1)]
@@ -98,7 +98,17 @@ class TestMaintainDarkHole:
         loses the dug hole to the drift; the maintained loop holds it."""
         path, field, mask = _setup()
         command0, _ = close_dark_hole(
-            path, field, 1, mask, n_steps=15, gain=0.6, regularization=1e-8
+            path,
+            field,
+            1,
+            mask,
+            n_steps=15,
+            controller=EFCController.build(
+                DarkZoneModel.build(path, 1, mask, jacobian_field=field),
+                gain=0.6,
+                regularization=1e-8,
+            ),
+            estimator=OracleEstimator(field),
         )
         n_steps, dt_s = 12, 10.0
         table = _ramp_drift(n_steps, 4, scale_nm=0.3)
@@ -120,7 +130,17 @@ class TestMaintainDarkHole:
     def test_pairwise_maintenance_holds_honestly(self):
         path, field, mask = _setup()
         command0, _ = close_dark_hole(
-            path, field, 1, mask, n_steps=15, gain=0.6, regularization=1e-8
+            path,
+            field,
+            1,
+            mask,
+            n_steps=15,
+            controller=EFCController.build(
+                DarkZoneModel.build(path, 1, mask, jacobian_field=field),
+                gain=0.6,
+                regularization=1e-8,
+            ),
+            estimator=OracleEstimator(field),
         )
         n_steps, dt_s = 12, 10.0
         table = _ramp_drift(n_steps, 4)
@@ -155,7 +175,17 @@ class TestMaintainDarkHole:
         drift better than the cold (zeros) Jacobian."""
         path, field, mask = _setup(aberration_nm=12.0)
         command0, dig_hist = close_dark_hole(
-            path, field, 1, mask, n_steps=12, gain=0.6, regularization=1e-8
+            path,
+            field,
+            1,
+            mask,
+            n_steps=12,
+            controller=EFCController.build(
+                DarkZoneModel.build(path, 1, mask, jacobian_field=field),
+                gain=0.6,
+                regularization=1e-8,
+            ),
+            estimator=OracleEstimator(field),
         )
         n_steps, dt_s = 10, 10.0
         table = _random_walk(n_steps, 4, scale_nm=0.2, seed=2)

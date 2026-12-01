@@ -27,7 +27,12 @@ from tiptilt.control import (
     StrokeMinController,
     close_dark_hole,
 )
-from tiptilt.sensing import probe_set
+from tiptilt.sensing import (
+    KalmanEstimator,
+    OracleEstimator,
+    PairwiseEstimator,
+    probe_set,
+)
 
 pytestmark = pytest.mark.float64_only(reason="wavefront control")
 
@@ -47,6 +52,85 @@ def _fourier_dm(npix, amp_nm=5.0, freqs=None):
         modes.append(amp_nm * np.sin(arg))
     stack = jnp.asarray(np.stack(modes))
     return ModeBasis(B=stack, coeffs=jnp.zeros(stack.shape[0]))
+
+
+def _dig(
+    path,
+    field,
+    dm_indices,
+    mask,
+    *,
+    n_steps,
+    gain,
+    regularization,
+    estimator="oracle",
+    model_field=None,
+    probes=None,
+    probe_dm=None,
+    matrix_free=False,
+    cg_iterations=100,
+    cg_tol=1e-6,
+    pixel_weights=None,
+):
+    """Build the controller and estimator on one model, then run the loop.
+
+    The honest estimated loops linearize on ``model_field`` (the unaberrated
+    design); the oracle linearizes on the true field.
+    """
+    estimated = estimator != "oracle"
+    design = model_field if estimated and model_field is not None else field
+    model = DarkZoneModel.build(
+        path,
+        dm_indices,
+        mask,
+        jacobian_field=design,
+        pixel_weights=pixel_weights,
+        materialize_jacobian=not matrix_free,
+    )
+    if matrix_free:
+        controller = MatrixFreeEFCController.build(
+            model,
+            jacobian_field=design,
+            gain=gain,
+            regularization=regularization,
+            max_iterations=cg_iterations,
+            tol=cg_tol,
+        )
+    else:
+        controller = EFCController.build(
+            model, gain=gain, regularization=regularization
+        )
+    if estimator == "oracle":
+        sensor = OracleEstimator(field)
+    else:
+        probe_dm = model.indices[0] if probe_dm is None else probe_dm
+        model_field = field if model_field is None else model_field
+        if estimator == "pairwise":
+            sensor = PairwiseEstimator(
+                field,
+                model_field,
+                tuple(probes),
+                probe_dm,
+                regularization=regularization,
+            )
+        else:
+            sensor = KalmanEstimator.build(
+                model,
+                input_field=field,
+                model_field=model_field,
+                probes=probes,
+                probe_dm=probe_dm,
+            )
+    return close_dark_hole(
+        path,
+        field,
+        dm_indices,
+        mask,
+        n_steps=n_steps,
+        controller=controller,
+        estimator=sensor,
+        pixel_weights=pixel_weights,
+    )
 
 
 def _setup(npix=16):
@@ -137,7 +221,7 @@ def _relay_estimated_setup(npix=16, alpha=0.0556):
 class TestTwoDeformableMirrors:
     def test_command_spans_both_mirrors(self):
         path, field, mask = _relay_setup()
-        command, _ = close_dark_hole(
+        command, _ = _dig(
             path, field, (0, 2), mask, n_steps=2, gain=0.3, regularization=1e-4
         )
         n_each = path.stages[0].op.basis.n_modes
@@ -151,10 +235,10 @@ class TestTwoDeformableMirrors:
         second DM supplies the missing real-symmetric quadrature, so two DMs dig
         far deeper."""
         path, field, mask = _relay_setup()
-        _, hist_two = close_dark_hole(
+        _, hist_two = _dig(
             path, field, (0, 2), mask, n_steps=30, gain=0.5, regularization=1e-7
         )
-        _, hist_one = close_dark_hole(
+        _, hist_one = _dig(
             path, field, (0,), mask, n_steps=30, gain=0.5, regularization=1e-7
         )
         assert hist_one[-1] > 0.3 * hist_one[0]  # one DM cannot null it
@@ -165,7 +249,7 @@ class TestTwoDeformableMirrors:
         path, field, mask = _relay_setup()
 
         def final_contrast(gain):
-            _, history = close_dark_hole(
+            _, history = _dig(
                 path, field, (0, 2), mask, n_steps=6, gain=gain, regularization=1e-6
             )
             return history[-1]
@@ -184,10 +268,10 @@ class TestTwoDeformableMirrors:
         field = broadcast_to_spectrum(
             mono, Quadrature.build((Band(WL * 0.925, WL * 1.075),), order=3)
         )
-        _, hist_two = close_dark_hole(
+        _, hist_two = _dig(
             path, field, (0, 2), mask, n_steps=30, gain=0.5, regularization=1e-7
         )
-        _, hist_one = close_dark_hole(
+        _, hist_one = _dig(
             path, field, (0,), mask, n_steps=30, gain=0.5, regularization=1e-7
         )
         assert hist_one[-1] > 0.8 * hist_one[0]  # one DM cannot null it broadband
@@ -236,10 +320,10 @@ class TestMatrixFreeEFC:
     @pytest.mark.slow
     def test_matrix_free_loop_digs_like_the_dense_loop(self):
         path, field, mask = _relay_setup()
-        _, hist_dense = close_dark_hole(
+        _, hist_dense = _dig(
             path, field, (0, 2), mask, n_steps=12, gain=0.5, regularization=1e-7
         )
-        _, hist_free = close_dark_hole(
+        _, hist_free = _dig(
             path,
             field,
             (0, 2),
@@ -247,39 +331,60 @@ class TestMatrixFreeEFC:
             n_steps=12,
             gain=0.5,
             regularization=1e-7,
-            jacobian="matrix-free",
+            matrix_free=True,
             cg_iterations=300,
             cg_tol=1e-9,
         )
         assert hist_free[-1] < 1e-4 * hist_free[0]
         assert hist_free[-1] < 3.0 * hist_dense[-1]
 
-    def test_rejects_kalman_and_unknown_jacobian(self):
+    def test_kalman_refuses_an_unmaterialized_model(self):
         path, field, mask = _relay_setup()
-        with pytest.raises(ValueError, match="jacobian must be"):
-            close_dark_hole(
-                path,
-                field,
-                (0, 2),
-                mask,
-                n_steps=1,
-                gain=0.5,
-                regularization=1e-6,
-                jacobian="sparse",
+        free_model = DarkZoneModel.build(
+            path, (0, 2), mask, jacobian_field=field, materialize_jacobian=False
+        )
+        with pytest.raises(ValueError, match="materialized Jacobian"):
+            KalmanEstimator.build(
+                free_model,
+                input_field=field,
+                model_field=field,
+                probes=[jnp.zeros(free_model.n_total)],
+                probe_dm=0,
             )
-        with pytest.raises(ValueError, match="kalman"):
-            close_dark_hole(
-                path,
-                field,
-                (0, 2),
-                mask,
-                n_steps=1,
-                gain=0.5,
-                regularization=1e-6,
-                jacobian="matrix-free",
-                estimator="kalman",
-                probes=[jnp.zeros(path.stages[0].op.basis.n_modes)],
-            )
+
+    def test_matrix_free_oracle_loop_matches_its_unrolled_twin(self):
+        """The jitted oracle loop and the generic unrolled loop both
+        re-linearize the controller at every step's command."""
+        path, field, mask = _relay_setup()
+        model = DarkZoneModel.build(
+            path, (0, 2), mask, jacobian_field=field, materialize_jacobian=False
+        )
+        controller = MatrixFreeEFCController.build(
+            model, jacobian_field=field, gain=0.5, regularization=1e-7
+        )
+        _, jitted = close_dark_hole(
+            path,
+            field,
+            (0, 2),
+            mask,
+            n_steps=3,
+            controller=controller,
+            estimator=OracleEstimator(field),
+        )
+        # A twin estimator object is not the loop's field, so the generic
+        # (unrolled) path runs; the history is the same loop.
+        _, unrolled = close_dark_hole(
+            path,
+            field,
+            (0, 2),
+            mask,
+            n_steps=3,
+            controller=controller,
+            estimator=OracleEstimator(jax.tree.map(lambda leaf: leaf, field)),
+        )
+        np.testing.assert_allclose(
+            np.asarray(unrolled), np.asarray(jitted), rtol=1e-6
+        )  # tol: algorithm, CG tolerance
 
 
 class TestCloseDarkHole:
@@ -289,7 +394,7 @@ class TestCloseDarkHole:
         underdetermined (fewer masked pixels than modes), so the loop reaches a
         deep null. A real dark hole floors at the out-of-DM-span residual."""
         path, field, mask = _setup()
-        _, history = close_dark_hole(
+        _, history = _dig(
             path, field, 0, mask, n_steps=20, gain=0.5, regularization=1e-6
         )
         assert history[-1] < 1e-3 * history[0]
@@ -298,30 +403,24 @@ class TestCloseDarkHole:
         path, field, _ = _setup()
         empty = jnp.zeros((32, 32), dtype=bool)
         with pytest.raises(ValueError, match="dark_zone"):
-            close_dark_hole(
-                path, field, 0, empty, n_steps=3, gain=0.5, regularization=1e-6
-            )
+            _dig(path, field, 0, empty, n_steps=3, gain=0.5, regularization=1e-6)
 
     def test_rejects_non_deformable_mirror_stage(self):
         path, field, mask = _setup()
         with pytest.raises(TypeError, match="PhaseScreen"):
             # stage 1 is the Fraunhofer, not a deformable mirror.
-            close_dark_hole(
-                path, field, 1, mask, n_steps=3, gain=0.5, regularization=1e-6
-            )
+            _dig(path, field, 1, mask, n_steps=3, gain=0.5, regularization=1e-6)
 
     def test_rejects_nonpositive_regularization(self):
         path, field, mask = _setup()
         with pytest.raises(ValueError, match="regularization"):
-            close_dark_hole(
-                path, field, 0, mask, n_steps=3, gain=0.5, regularization=0.0
-            )
+            _dig(path, field, 0, mask, n_steps=3, gain=0.5, regularization=0.0)
 
     def test_is_differentiable_in_gain(self):
         path, field, mask = _setup()
 
         def final_contrast(gain):
-            _, history = close_dark_hole(
+            _, history = _dig(
                 path, field, 0, mask, n_steps=8, gain=gain, regularization=1e-6
             )
             return history[-1]
@@ -362,7 +461,7 @@ class TestEstimatedLoop:
     def test_pairwise_loop_digs_with_an_honest_model(self):
         path, dm, input_field, model_field, mask = _estimated_setup()
         probes = probe_set(dm, amplitude_nm=2.0, n_probes=4)
-        _, history = close_dark_hole(
+        _, history = _dig(
             path,
             input_field,
             0,
@@ -382,7 +481,7 @@ class TestEstimatedLoop:
     def test_kalman_loop_digs_with_one_probe_per_step(self):
         path, dm, input_field, model_field, mask = _estimated_setup()
         probes = probe_set(dm, amplitude_nm=2.0, n_probes=2)
-        _, history = close_dark_hole(
+        _, history = _dig(
             path,
             input_field,
             0,
@@ -400,7 +499,7 @@ class TestEstimatedLoop:
     def test_oracle_still_digs_deeper_than_estimated(self):
         path, dm, input_field, model_field, mask = _estimated_setup()
         probes = probe_set(dm, amplitude_nm=2.0, n_probes=4)
-        _, oracle = close_dark_hole(
+        _, oracle = _dig(
             path,
             input_field,
             0,
@@ -409,7 +508,7 @@ class TestEstimatedLoop:
             gain=0.4,
             regularization=1e-6,
         )
-        _, est = close_dark_hole(
+        _, est = _dig(
             path,
             input_field,
             0,
@@ -423,33 +522,32 @@ class TestEstimatedLoop:
         )
         assert float(oracle[-1]) < float(est[-1])  # perfect knowledge digs deeper
 
-    def test_pairwise_requires_probes(self):
-        path, _dm, input_field, model_field, mask = _estimated_setup()
-        with pytest.raises(ValueError, match="probes"):
+    @pytest.mark.parametrize("estimator", ["oracle", "pairwise", None])
+    def test_rejects_an_estimator_that_is_not_a_seam_object(self, estimator):
+        path, _dm, input_field, _model_field, mask = _estimated_setup()
+        model = DarkZoneModel.build(path, 0, mask, jacobian_field=input_field)
+        with pytest.raises(TypeError, match="AbstractEstimator"):
             close_dark_hole(
                 path,
                 input_field,
                 0,
                 mask,
                 n_steps=3,
-                gain=0.4,
-                regularization=1e-6,
-                estimator="pairwise",
-                model_field=model_field,
+                controller=EFCController.build(model, gain=0.4, regularization=1e-6),
+                estimator=estimator,
             )
 
-    def test_rejects_unknown_estimator(self):
+    def test_rejects_a_controller_that_is_not_a_seam_object(self):
         path, _dm, input_field, _model_field, mask = _estimated_setup()
-        with pytest.raises(ValueError, match="estimator"):
+        with pytest.raises(TypeError, match="AbstractController"):
             close_dark_hole(
                 path,
                 input_field,
                 0,
                 mask,
                 n_steps=3,
-                gain=0.4,
-                regularization=1e-6,
-                estimator="bogus",
+                controller="efc",
+                estimator=OracleEstimator(input_field),
             )
 
 
@@ -467,7 +565,7 @@ class TestEstimatedTwoDeformableMirrors:
         floor."""
         path, dm_basis, field, model_field, mask = _relay_estimated_setup()
         probes = probe_set(dm_basis, amplitude_nm=2.0, n_probes=4)
-        _, hist_two = close_dark_hole(
+        _, hist_two = _dig(
             path,
             field,
             (0, 2),
@@ -480,7 +578,7 @@ class TestEstimatedTwoDeformableMirrors:
             probes=probes,
             probe_dm=0,
         )
-        _, hist_one = close_dark_hole(
+        _, hist_one = _dig(
             path,
             field,
             (0,),
@@ -510,7 +608,7 @@ class TestEstimatedTwoDeformableMirrors:
         field = broadcast_to_spectrum(mono, spectrum)
         model = broadcast_to_spectrum(model_mono, spectrum)
         probes = probe_set(dm_basis, amplitude_nm=2.0, n_probes=4)
-        _, hist_two = close_dark_hole(
+        _, hist_two = _dig(
             path,
             field,
             (0, 2),
@@ -523,7 +621,7 @@ class TestEstimatedTwoDeformableMirrors:
             probes=probes,
             probe_dm=0,
         )
-        _, hist_one = close_dark_hole(
+        _, hist_one = _dig(
             path,
             field,
             (0,),
@@ -550,7 +648,7 @@ class TestEstimatedTwoDeformableMirrors:
         field = broadcast_to_spectrum(mono, spectrum)
         model = broadcast_to_spectrum(model_mono, spectrum)
         probes = probe_set(dm_basis, amplitude_nm=2.0, n_probes=3)
-        _, history = close_dark_hole(
+        _, history = _dig(
             path,
             field,
             (0, 2),
@@ -752,7 +850,7 @@ class TestPixelWeights:
         path, field, mask, grids = _weighted_setup()
         fx_dz, fy_dz = _dz_coords(mask, grids)
         soft = jnp.asarray(np.exp(-((fx_dz - 3.0) ** 2 + fy_dz**2) / 2.0))
-        _, history = close_dark_hole(
+        _, history = _dig(
             path,
             field,
             0,

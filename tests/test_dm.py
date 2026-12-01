@@ -20,13 +20,18 @@ from physicaloptix import (
     linearize_shared,
 )
 
-from tiptilt.control import close_dark_hole
+from tiptilt.control import (
+    DarkZoneModel,
+    EFCController,
+    close_dark_hole,
+)
 from tiptilt.dm import (
     ActuatorDM,
     ActuatorLattice,
     DeformableMirror,
     dm_influence_basis,
 )
+from tiptilt.sensing import OracleEstimator
 
 WL = 500.0
 
@@ -156,7 +161,17 @@ class TestDeformableMirror:
         fxg, fyg = map(np.asarray, focal.coordinates())
         mask = jnp.asarray((np.abs(fxg - 3.0) < 0.8) & (np.abs(fyg - 1.0) < 0.8))
         command, history = close_dark_hole(
-            path, field, 0, mask, n_steps=12, gain=0.6, regularization=1e-6
+            path,
+            field,
+            0,
+            mask,
+            n_steps=12,
+            controller=EFCController.build(
+                DarkZoneModel.build(path, 0, mask, jacobian_field=field),
+                gain=0.6,
+                regularization=1e-6,
+            ),
+            estimator=OracleEstimator(field),
         )
         assert command.shape == (dm.n_active,)  # actuator-space command
         # An actuator DM has FITTING ERROR (a Gaussian-influence lattice
@@ -238,7 +253,17 @@ class TestActuatorLattice:
         fxg, fyg = map(np.asarray, focal.coordinates())
         mask = jnp.asarray((np.abs(fxg - 3.0) < 0.8) & (np.abs(fyg - 1.0) < 0.8))
         command, history = close_dark_hole(
-            path, field, 0, mask, n_steps=12, gain=0.6, regularization=1e-6
+            path,
+            field,
+            0,
+            mask,
+            n_steps=12,
+            controller=EFCController.build(
+                DarkZoneModel.build(path, 0, mask, jacobian_field=field),
+                gain=0.6,
+                regularization=1e-6,
+            ),
+            estimator=OracleEstimator(field),
         )
         assert command.shape == (n * n,)
         assert float(history[-1]) < 0.1 * float(history[0])

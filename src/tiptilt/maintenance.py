@@ -31,6 +31,7 @@ from optixstuff import FocalResponse, FramePlan, Rates
 from optixstuff.spectral import Quadrature
 from physicaloptix import PhaseScreen
 
+from tiptilt._loop import _closed_loop
 from tiptilt.control import DarkZoneModel, EFCController, as_indices
 from tiptilt.sensing import check_estimator, make_estimator
 from tiptilt.speckle import TabulatedSpeckleField
@@ -165,7 +166,9 @@ def maintain_dark_hole(
 
     Raises:
         TypeError: If ``drift_stage`` is not a ``PhaseScreen``.
-        ValueError: For the same conditions as ``close_dark_hole``.
+        ValueError: If ``regularization`` is not positive, the dark zone is
+            empty, ``estimator`` is unknown, or an estimated loop is missing
+            ``probes``.
     """
     require_float64(
         "maintain_dark_hole",
@@ -220,7 +223,7 @@ def maintain_dark_hole(
         measurement_noise=measurement_noise,
     )
 
-    keys = list(jax.random.split(key, n_steps)) if key is not None else [None] * n_steps
+    keys = None if key is None else jax.random.split(key, n_steps)
 
     def drifted(model_view, time_d):
         """The model view with the TRUE system's drift screen advanced."""
@@ -231,19 +234,23 @@ def maintain_dark_hole(
             optic.with_command(as_float_leaf(eps_of(time_d))),
         )
 
-    command = command0
-    history = []
-    trajectory = []
-    for i in range(n_steps):
+    def step(state, i):
+        command, sensor, law = state
         dz_true = drifted(dz_model, start_time_d + i * dt_s * s2d)
-        trajectory.append(command)
-        history.append(dz_true.contrast(dz_true.focal_of(command, input_field)))
-        sensor, e_hat = sensor.estimate(dz_true, command, key=keys[i])
-        controller, delta = controller.command_delta(e_hat)
-        command = command + delta
+        contrast = dz_true.contrast(dz_true.focal_of(command, input_field))
+        sensor, e_hat = sensor.estimate(
+            dz_true, command, key=None if keys is None else keys[i]
+        )
+        law, delta = law.command_delta(e_hat)
+        # the command HELD during this frame, aligned with its contrast
+        return (command + delta, sensor, law), (contrast, command)
+
+    (command, _, _), (history, trajectory) = _closed_loop(
+        step, (command0, sensor, controller), n_steps, True
+    )
     if return_trajectory:
-        return command, jnp.stack(history), jnp.stack(trajectory)
-    return command, jnp.stack(history)
+        return command, history, trajectory
+    return command, history
 
 
 def _coefficients_of(drift):
@@ -365,9 +372,11 @@ def maintained_residual_field(
         [jnp.moveaxis(g_drift, -1, 0), jnp.moveaxis(g_command, -1, 0)], axis=0
     )
     times_s = dt_s * jnp.arange(n_steps)
-    drift_table = jnp.stack(
-        [jnp.asarray(eps_of(epoch_d + float(t) * s2d)) for t in times_s]
-    )
+    scene_days = epoch_d + times_s * s2d
+    if hasattr(drift, "coefficients"):
+        drift_table = jax.vmap(eps_of)(scene_days)
+    else:  # a plain callable need not trace
+        drift_table = jnp.stack([jnp.asarray(eps_of(float(day))) for day in scene_days])
     eps_table = jnp.concatenate([drift_table, trajectory - command0], axis=1)
     # The entrance field is in hand, so the photometric reference is derived
     # here rather than asked of the caller: realized maps are per-pixel flux

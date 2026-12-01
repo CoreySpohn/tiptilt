@@ -244,7 +244,9 @@ def test_kalman_requires_float64(refuses, model, scenario):
         probes=probes,
         probe_dm=1,
     )
-    estimator = tt.KalmanEstimator(prior, probes, 0, command, field, field, 1)
+    estimator = tt.KalmanEstimator(
+        prior, probes, 0, command, jnp.zeros((1, 1), jnp.complex64), field, field, 1
+    )
     refuses(estimator.estimate, model, command)
 
 
@@ -260,7 +262,15 @@ def test_loop_drivers_require_float64(refuses, model, scenario):
     field = p["input_field"]
     loop = dict(n_steps=1, gain=0.5, regularization=0.1)
     args = (model.path, field, 1, model.mask)
-    refuses(tt.close_dark_hole, *args, **loop)
+    seams = dict(
+        controller=tt.EFCController(
+            jnp.zeros((1, 2), model.stack_weights.dtype),
+            model.stack_weights,
+            jnp.asarray(0.5, model.stack_weights.dtype),
+        ),
+        estimator=tt.OracleEstimator(field),
+    )
+    refuses(tt.close_dark_hole, *args, n_steps=1, **seams)
     maintenance = dict(drift=lambda _: model.operating_point, drift_stage=0, dt_s=1.0)
     refuses(tt.maintain_dark_hole, *args, **loop, **maintenance)
     refuses(
@@ -271,7 +281,11 @@ def test_loop_drivers_require_float64(refuses, model, scenario):
         epoch=Epoch(),
         through="maintain_dark_hole",
     )
-    refuses(tt.run_multichannel, **p, wavelength_nm=500.0)
+    refuses(
+        tt.run_multichannel,
+        **{key: value for key, value in p.items() if key != "science"},
+        wavelength_nm=500.0,
+    )
     refuses(tt.lowfs_calibrate, p["system"], field, arm="wfs", stage="shared_dm")
     refuses(
         tt.run_pointing_loop,

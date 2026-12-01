@@ -32,6 +32,7 @@ from hwoutils.precision import require_float64
 from jaxtyping import Array
 from physicaloptix import PhaseScreen, linearize_shared
 
+from tiptilt._loop import _closed_loop, _mask_stats
 from tiptilt.control import AbstractController
 
 
@@ -215,7 +216,6 @@ def run_multichannel(
     shared_dm_stage,
     drift_stage,
     sense,
-    science,
     masks,
     wavelength_nm,
     drift_table,
@@ -243,8 +243,6 @@ def run_multichannel(
         shared_dm_stage: Trunk stage name of the shared corrector screen.
         drift_stage: Trunk stage name of the drift carrier screen.
         sense: Tuple of channel names whose dark zones feed the solve.
-        science: The science channel name (reported first; all channels are
-            reported).
         masks: Dict mapping every channel name to its focal mask.
         wavelength_nm: Design wavelength of the linearization.
         drift_table: ``(n_steps, m_shared)`` drift coefficients per frame.
@@ -273,7 +271,6 @@ def run_multichannel(
         regularization,
         weights,
     )
-    del science  # all channels are reported; kept for call-site clarity
     trunk_drift = _stage_index(system.trunk, drift_stage, "drift")
     trunk_dm = _stage_index(system.trunk, shared_dm_stage, "shared corrector")
     for stage_idx, label in ((trunk_drift, "drift"), (trunk_dm, "shared_dm")):
@@ -330,10 +327,8 @@ def run_multichannel(
             )
         return updated
 
-    command = jnp.zeros(model.g_blocks[0].shape[1])
-    history = {name: [] for name in model.names}
-    excess = {name: [] for name in model.names}
-    for frame in range(n_steps):
+    def step(state, frame):
+        command, law = state
         for _ in range(substeps):
             outputs, _ = with_state(command, frame).propagate(input_field)
             sensed = jnp.concatenate(
@@ -342,15 +337,20 @@ def run_multichannel(
                     for name in sense
                 ]
             )
-            controller, delta = controller.command_delta(sensed)
+            law, delta = law.command_delta(sensed)
             command = command + delta
         outputs, _ = with_state(command, frame).propagate(input_field)
-        for name in model.names:
-            dz = outputs[name].data[model.mask(name)]
-            history[name].append(jnp.mean(jnp.abs(dz) ** 2))
-            excess[name].append(jnp.mean(jnp.abs(dz - model.e_ref(name)) ** 2))
+        stats = {
+            name: _mask_stats(outputs[name].data[model.mask(name)], model.e_ref(name))
+            for name in model.names
+        }
+        return (command, law), stats
+
+    (command, _), stats = _closed_loop(
+        step, (jnp.zeros(model.g_blocks[0].shape[1]), controller), n_steps, True
+    )
     return {
         "command": command,
-        "history": {name: jnp.stack(vals) for name, vals in history.items()},
-        "excess": {name: jnp.stack(vals) for name, vals in excess.items()},
+        "history": {name: stats[name][0] for name in model.names},
+        "excess": {name: stats[name][1] for name in model.names},
     }

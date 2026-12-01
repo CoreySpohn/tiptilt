@@ -343,7 +343,9 @@ _LEAF_CASES = {
         ["alpha"],
     ),
     "kalman": (
-        lambda cast: KalmanEstimator(None, (), 0, jnp.zeros(2), None, None, 0),
+        lambda cast: KalmanEstimator(
+            None, (), 0, jnp.zeros(2), jnp.zeros((2, 2)), None, None, 0
+        ),
         ["step_index"],
     ),
     "hwo_sim": (

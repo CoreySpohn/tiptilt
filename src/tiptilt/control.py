@@ -14,9 +14,10 @@ The control problem factors onto two symmetric seams sharing one currency:
 - ``AbstractEstimator`` (in ``tiptilt.sensing``): ``estimate(model,
   command, key) -> (new_self, e_hat)``, the measurement half.
 
-``close_dark_hole`` is a thin driver over these seams: the oracle loop is a
-``lax.scan`` with ONE propagation per step (read the true field, correct);
-the estimated loops are Python-unrolled (probing is a multi-propagation,
+``close_dark_hole`` is a thin driver over these seams: it takes the controller
+and the estimator as objects. The oracle loop is a ``lax.scan`` with ONE
+propagation per step (read the true field, correct); the estimated and
+relinearizing loops are Python-unrolled (probing is a multi-propagation,
 keyed-noise step). Every propagation is pure, so the loops differentiate
 through the feedback.
 """
@@ -29,7 +30,8 @@ from hwoutils.precision import like, require_float64
 from jaxtyping import Array
 from physicaloptix import PhaseScreen
 
-from tiptilt.sensing import check_estimator, make_estimator
+from tiptilt._loop import _closed_loop
+from tiptilt.sensing import AbstractEstimator, OracleEstimator
 
 
 def as_indices(dm_indices):
@@ -274,7 +276,9 @@ class AbstractController(eqx.Module):
 
     ``command_delta`` returns ``(new_self, delta)`` so stateful laws (a
     predictive feed-forward carrying an AR state) advance while stateless
-    ones (EFC, stroke minimization) return themselves unchanged.
+    ones (EFC, stroke minimization) return themselves unchanged. A law that
+    linearizes on demand also defines ``relinearize(command) -> new_self``,
+    and the loop drivers call it at the current command before every step.
     """
 
     def command_delta(self, estimate):
@@ -615,102 +619,71 @@ def close_dark_hole(
     dark_zone_mask,
     *,
     n_steps,
-    gain,
-    regularization,
-    estimator="oracle",
-    model_field=None,
-    probes=None,
-    probe_dm=None,
-    detector=None,
+    controller,
+    estimator,
     key=None,
     pixel_weights=None,
-    jacobian="dense",
-    cg_iterations=100,
-    cg_tol=1e-6,
 ):
     """Dig a dark hole with deformable mirrors by electric-field conjugation.
 
-    By default linearizes the focal field with respect to the stacked DM command
-    ONCE (the control Jacobian is constant to first order in the small-signal
-    dark-hole regime), builds a regularized real control matrix, then runs a
-    differentiable ``lax.scan`` that RE-PROPAGATES for the measurement and updates
-    the command through each mirror's with_command method. Each propagation
-    is pure, so the loop differentiates through feedback (the final contrast with
-    respect to the loop gain). ``jacobian="matrix-free"`` replaces the stored
-    control matrix with :class:`MatrixFreeEFCController` (re-linearized every
-    step, nothing of Jacobian size stored) for mirrors too large to
-    materialize; that loop is Python-unrolled.
+    Each step reads the dark-zone field through the ``estimator``, takes the
+    command update from the ``controller`` and applies it to the stacked DM
+    command through each mirror's with_command method. The controller and the
+    estimator are built by the caller, usually on one :class:`DarkZoneModel`
+    (the control Jacobian is constant to first order in the small-signal
+    dark-hole regime, so :class:`EFCController` linearizes ONCE). The
+    estimator reads the TRUE ``input_field``; build the controller (and a
+    pairwise or Kalman estimator) on the unaberrated design field so the loop
+    floors on the model mismatch instead of digging arbitrarily deep.
 
-    With one pupil DM the loop reaches only the PHASE quadrature, so it corrects a
-    one-sided dark zone and floors on any amplitude speckle. Adding a second,
-    out-of-pupil DM (a ``PhaseScreen`` at an ``INTERMEDIATE`` plane, reached
-    through a ``Fresnel`` relay) supplies the amplitude quadrature via the Talbot
-    conversion, which is what a symmetric (two-sided) or broadband dark hole needs.
-    The commands of every listed DM are concatenated into one vector, jointly
-    linearized, and solved together.
+    With an :class:`OracleEstimator` on this ``input_field``, the loop is a
+    differentiable ``lax.scan`` with ONE propagation per step: the final
+    contrast is differentiable with respect to the loop gain (build the
+    controller inside the differentiated function). Any other estimator, or a
+    controller that defines ``relinearize`` (:class:`MatrixFreeEFCController`,
+    re-linearized at the current command every step, nothing of Jacobian
+    size stored), runs a Python-unrolled loop; every propagation is still
+    pure, so it differentiates too.
 
-    A chromatic ``input_field`` digs a BROADBAND hole: the dark-zone response is
-    stacked across wavelengths (each weighted by ``sqrt`` of the spectrum weight,
-    so the solve is a weighted least-squares) and the reported contrast is the
-    weight-averaged dark-zone intensity. Broadband correction is the second reason
-    for two DMs, since the amplitude chromaticity a single DM leaves is exactly
-    what the out-of-pupil DM cancels. The control Jacobian is a dense
-    ``jax.jacfwd`` over the full command, so it materializes the
-    ``(n_dark_zone, sum_modes)`` array -- fine for modest mode counts, but chunk it
-    or reuse a streamed linearization at scale. ``dark_zone_mask`` must be a
-    concrete (static) array for the loop to jit.
+    With one pupil DM the loop reaches only the PHASE quadrature, so it
+    corrects a one-sided dark zone and floors on any amplitude speckle. Adding
+    a second, out-of-pupil DM (a ``PhaseScreen`` at an ``INTERMEDIATE`` plane,
+    reached through a ``Fresnel`` relay) supplies the amplitude quadrature via
+    the Talbot conversion, which is what a symmetric (two-sided) or broadband
+    dark hole needs. The commands of every listed DM are concatenated into one
+    vector and solved together.
 
-    The ``estimator`` selects how the dark-zone field is measured each step. The
-    default ``"oracle"`` reads the true field by re-propagation (perfect
-    knowledge, the achievable-contrast reference). ``"pairwise"`` instead
-    estimates the field from probe images (see
-    :func:`tiptilt.sensing.estimate_field_pairwise`), the hardware-realistic
-    loop: it builds the control Jacobian on the ``model_field`` and floors on the
-    model mismatch rather than digging arbitrarily deep. A chromatic
-    ``input_field`` drives a BROADBAND estimated loop by sub-band probing: the
-    field is estimated per wavelength (``probe_measurement`` reads a per-sub-band
-    image) and the DMs are driven against the same stacked, ``sqrt``-weighted
-    per-wavelength response the oracle broadband loop uses.
+    A chromatic ``input_field`` digs a BROADBAND hole: the dark-zone response
+    is stacked across wavelengths (each weighted by ``sqrt`` of the spectrum
+    weight, so the solve is a weighted least-squares) and the reported
+    contrast is the weight-averaged dark-zone intensity. A chromatic loop
+    driven by probes estimates the field per wavelength (``probe_measurement``
+    reads a per-sub-band image).
 
     This is a thin driver over the ``DarkZoneModel`` / ``AbstractEstimator`` /
-    ``AbstractController`` seams; swap the law or the sensor by driving those
-    seams directly (the maintenance driver does).
+    ``AbstractController`` seams; swap the law or the sensor by passing
+    another object (the maintenance driver threads the same seams).
 
     Args:
         path: An ``OpticalPath`` ending at the focal plane whose ``dm_indices``
             stages are ``PhaseScreen`` deformable mirrors.
         input_field: The entrance field carrying the aberration to correct.
         dm_indices: A stage index, or a tuple of stage indices, each a
-            ``PhaseScreen`` DM. A bare int is treated as a single-DM loop.
+            ``PhaseScreen`` DM. A bare int is treated as a single-DM loop. The
+            same stages, in the same order, as the controller's model.
         dark_zone_mask: Boolean ``(y, x)`` focal-plane region to null (must
-            select at least one pixel).
+            select at least one pixel; the controller's model mask).
         n_steps: Number of control iterations.
-        gain: Loop gain (the fraction of the computed correction applied).
-        regularization: Positive Tikhonov regularization for the control-matrix
-            inverse.
-        estimator: ``"oracle"`` (read the true field), ``"pairwise"`` (estimate
-            it by probing, a full probe set every step) or ``"kalman"``
-            (recursive, one probe pair per step).
-        model_field: Design entrance field (no aberration) for the estimated
-            control Jacobian and probe model; defaults to ``input_field``.
-        probes: Probe command vectors for the probe deformable mirror (required
-            for ``"pairwise"`` and ``"kalman"``; see
-            :func:`tiptilt.sensing.probe_set`).
-        probe_dm: Stage index of the probe deformable mirror; defaults to the
-            first of ``dm_indices``.
-        detector: Optional ``callable(image, key) -> image`` applying measurement
-            noise to each probe image in the ``"pairwise"`` loop.
-        key: PRNG key for the detector, split per step.
-        pixel_weights: Optional per-dark-zone-pixel weights passed through to
-            :meth:`DarkZoneModel.build`, so the loop digs where the weight is
-            rather than uniformly across the mask. Uniform by default.
-        jacobian: ``"dense"`` (the ``jacfwd`` control matrix, built once) or
-            ``"matrix-free"`` (:class:`MatrixFreeEFCController`: CG on
-            autodiff products, re-linearized at every step, nothing of
-            Jacobian size stored). Matrix-free loops are Python-unrolled and
-            do not support the Kalman estimator (it needs the dense model).
-        cg_iterations: Matrix-free only: CG iteration cap per solve.
-        cg_tol: Matrix-free only: CG relative tolerance.
+        controller: An ``AbstractController`` built on the same dark zone,
+            for example ``EFCController.build(model, gain=..., regularization=...)``.
+        estimator: An ``AbstractEstimator``, for example
+            ``OracleEstimator(input_field)`` (read the true field),
+            ``PairwiseEstimator`` (probe images, a full probe set every step)
+            or ``KalmanEstimator.build`` (recursive, one probe pair per step).
+        key: PRNG key for the estimator's detector, split per step.
+        pixel_weights: Optional per-dark-zone-pixel weights of the reported
+            contrast; pass the weights the controller's model was built with.
+            Uniform by default.
 
     Returns:
         ``(command, dark_zone_history)``: the final stacked DM command (the DMs'
@@ -718,107 +691,69 @@ def close_dark_hole(
         intensity at each iteration.
 
     Raises:
-        TypeError: If any ``dm_indices`` stage is not a ``PhaseScreen``.
-        ValueError: If ``regularization`` is not positive, the dark zone is
-            empty, ``estimator`` or ``jacobian`` is unknown, an estimated loop
-            is missing ``probes``, or the Kalman estimator is combined with
-            ``jacobian="matrix-free"``.
+        TypeError: If ``controller`` or ``estimator`` is not a seam object, or
+            any ``dm_indices`` stage is not a ``PhaseScreen``.
+        ValueError: If the dark zone is empty.
     """
     require_float64(
-        "close_dark_hole",
-        path,
-        input_field,
-        model_field,
-        probes,
-        gain,
-        regularization,
-        pixel_weights,
+        "close_dark_hole", path, input_field, controller, estimator, pixel_weights
     )
-    indices = as_indices(dm_indices)
-    check_estimator(estimator, probes)
-    estimated = estimator in ("pairwise", "kalman")
-    if jacobian not in ("dense", "matrix-free"):
-        raise ValueError(f"jacobian must be 'dense' or 'matrix-free', got {jacobian!r}")
-    matrix_free = jacobian == "matrix-free"
-    if matrix_free and estimator == "kalman":
-        raise ValueError("the kalman estimator needs a dense Jacobian")
-    # The control Jacobian is known from the model; the honest estimated loop
-    # builds it on the unaberrated model field, not the (unknown) true field.
-    jacobian_field = (
-        model_field if (estimated and model_field is not None) else input_field
-    )
-    dz_model = DarkZoneModel.build(
+    if not isinstance(controller, AbstractController):
+        raise TypeError(
+            "controller must be an AbstractController such as "
+            f"EFCController.build(model, ...), got {controller!r}"
+        )
+    if not isinstance(estimator, AbstractEstimator):
+        raise TypeError(
+            "estimator must be an AbstractEstimator such as "
+            f"OracleEstimator(input_field), got {estimator!r}"
+        )
+    # The loop reads the true system and scores it; the control law and the
+    # sensor carry their own linearizations.
+    model = DarkZoneModel.build(
         path,
-        indices,
+        as_indices(dm_indices),
         dark_zone_mask,
-        jacobian_field=jacobian_field,
+        jacobian_field=input_field,
         pixel_weights=pixel_weights,
-        materialize_jacobian=not matrix_free,
+        materialize_jacobian=False,
     )
-    sensor = make_estimator(
-        estimator,
-        dz_model,
-        input_field=input_field,
-        model_field=model_field,
-        probes=probes,
-        probe_dm=probe_dm,
-        detector=detector,
-        regularization=regularization,
-    )
-    if matrix_free:
-        controller = MatrixFreeEFCController.build(
-            dz_model,
-            jacobian_field=jacobian_field,
-            gain=gain,
-            regularization=regularization,
-            max_iterations=cg_iterations,
-            tol=cg_tol,
-        )
-    else:
-        controller = EFCController.build(
-            dz_model, gain=gain, regularization=regularization
-        )
+    relinearize = getattr(controller, "relinearize", None)
+    command0 = jnp.zeros(model.n_total)
 
-    if matrix_free and not estimated:
+    if isinstance(estimator, OracleEstimator) and estimator.input_field is input_field:
+
+        def read_and_correct(command):
+            data = model.focal_of(command, input_field)  # ONE oracle read
+            law = controller if relinearize is None else relinearize(command)
+            _, delta = law.command_delta(model.dark_zone_unweighted(data))
+            return command + delta, model.contrast(data)
+
+        if relinearize is None:
+            return _closed_loop(
+                lambda command, _: read_and_correct(command), command0, n_steps, False
+            )
         # The controller (and its model's boolean mask) is a closure constant,
         # not a jit argument, so the mask indexing stays concrete.
-        @eqx.filter_jit
-        def mf_step(command):
-            data = dz_model.focal_of(command, input_field)
-            estimate = dz_model.dark_zone_unweighted(data)
-            _, delta = controller.relinearize(command).command_delta(estimate)
-            return command + delta, dz_model.contrast(data)
+        jitted = eqx.filter_jit(read_and_correct)
+        return _closed_loop(lambda command, _: jitted(command), command0, n_steps, True)
 
-        command = jnp.zeros(dz_model.n_total)
-        history = []
-        for _ in range(n_steps):
-            command, contrast = mf_step(command)
-            history.append(contrast)
-        return command, jnp.stack(history)
+    # Probe-and-estimate loops: Python-unrolled (still a pure composition, so
+    # they differentiate); probing is a multi-propagation, keyed step.
+    keys = None if key is None else jax.random.split(key, n_steps)
 
-    if estimated:
-        # Probe-and-estimate loops: Python-unrolled (still a pure composition,
-        # so they differentiate); probing is a multi-propagation, keyed step.
-        keys = (
-            list(jax.random.split(key, n_steps))
-            if key is not None
-            else [None] * n_steps
+    def step(state, i):
+        command, sensor, law = state
+        contrast = model.contrast(model.focal_of(command, input_field))
+        sensor, e_hat = sensor.estimate(
+            model, command, key=None if keys is None else keys[i]
         )
-        command = jnp.zeros(dz_model.n_total)
-        history = []
-        for i in range(n_steps):
-            history.append(dz_model.contrast(dz_model.focal_of(command, input_field)))
-            sensor, e_hat = sensor.estimate(dz_model, command, key=keys[i])
-            if matrix_free:
-                controller = controller.relinearize(command)
-            controller, delta = controller.command_delta(e_hat)
-            command = command + delta
-        return command, jnp.stack(history)
+        if relinearize is not None:
+            law = law.relinearize(command)
+        law, delta = law.command_delta(e_hat)
+        return (command + delta, sensor, law), contrast
 
-    def step(command, _):
-        data = dz_model.focal_of(command, input_field)  # ONE oracle read
-        estimate = dz_model.dark_zone_unweighted(data)
-        _, delta = controller.command_delta(estimate)
-        return command + delta, dz_model.contrast(data)
-
-    return jax.lax.scan(step, jnp.zeros(dz_model.n_total), None, length=n_steps)
+    (command, _, _), history = _closed_loop(
+        step, (command0, estimator, controller), n_steps, True
+    )
+    return command, history

@@ -49,11 +49,12 @@ from tiptilt.control import (
     EFCController,
     PredictiveController,
     StrokeMinController,
+    close_dark_hole,
 )
 from tiptilt.lowfs import run_pointing_loop
 from tiptilt.maintenance import maintain_dark_hole
 from tiptilt.multichannel import run_multichannel
-from tiptilt.sensing import make_estimator, probe_set
+from tiptilt.sensing import OracleEstimator, make_estimator, probe_set
 
 WL = 500.0
 DIAM_M = 0.02
@@ -313,7 +314,6 @@ def _run_multichannel(scenario, spec):
         shared_dm_stage=p["shared_dm_stage"],
         drift_stage=p["drift_stage"],
         sense=p["sense"],
-        science=p["science"],
         masks=p["masks"],
         wavelength_nm=WL,
         drift_table=p["drift_table"],
@@ -595,8 +595,6 @@ def hold_against_drift(npix=16, n_steps=12):
     Returns:
         A ``Scenario`` (regime ``maintain``) with the dug ``command0``.
     """
-    from tiptilt.control import close_dark_hole
-
     grid, _xg, _yg, aperture = _aperture(npix)
     focal = PixelGrid.focal(32, 0.5, Frame(WL, DIAM_M, "circumscribed"))
     drift_basis = _fourier_basis(npix, [(3, 1), (3, 0)], amp_nm=4.0)
@@ -614,8 +612,15 @@ def hold_against_drift(npix=16, n_steps=12):
         ((np.abs(fxg - 3.0) < 0.6) & (np.abs(fyg - 1.0) < 0.6))
         | ((np.abs(fxg - 3.0) < 0.6) & (np.abs(fyg) < 0.6))
     )
+    model = DarkZoneModel.build(path, 1, mask, jacobian_field=input_field)
     command0, _ = close_dark_hole(
-        path, input_field, 1, mask, n_steps=15, gain=0.6, regularization=1e-8
+        path,
+        input_field,
+        1,
+        mask,
+        n_steps=15,
+        controller=EFCController.build(model, gain=0.6, regularization=1e-8),
+        estimator=OracleEstimator(input_field),
     )
     directions = np.asarray([1.0, -0.7, 0.4, 0.9])
     table = jnp.asarray(np.arange(1, n_steps + 1)[:, None] * 0.3 * directions[None, :])

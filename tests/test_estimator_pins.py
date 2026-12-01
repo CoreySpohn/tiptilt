@@ -28,8 +28,14 @@ import numpy as np
 import pytest
 from hwoutils.testing import PeakRtol, PeakUlps, stored_reference
 
-from tiptilt.control import close_dark_hole
+from tiptilt.control import (
+    DarkZoneModel,
+    EFCController,
+    MatrixFreeEFCController,
+    close_dark_hole,
+)
 from tiptilt.maintenance import maintain_dark_hole
+from tiptilt.sensing import KalmanEstimator, OracleEstimator, PairwiseEstimator
 from tiptilt.testbed import ALGORITHMS, dig_from_cold, hold_against_drift, run
 
 GOLDEN = Path(__file__).parent / "data" / "estimator_histories.npz"
@@ -39,23 +45,70 @@ KALMAN_RTOL = 6e-7  # tol: algorithm, 4x the Linux-vs-macOS Kalman drift
 pytestmark = pytest.mark.float64_only(reason="wavefront control")
 
 
+def _close(p, estimator, *, matrix_free=False, detector=None, key=None):
+    """The dig scenario through ``close_dark_hole``: ``(command, history)``.
+
+    Estimated loops build the controller and the estimator on the design
+    field (``model_field``); the oracle builds on the true field.
+    """
+    design = p["model_field"] if estimator != "oracle" else p["input_field"]
+    model = DarkZoneModel.build(
+        p["path"],
+        p["dm_indices"],
+        p["mask"],
+        jacobian_field=design,
+        materialize_jacobian=not matrix_free,
+    )
+    if matrix_free:
+        controller = MatrixFreeEFCController.build(
+            model,
+            jacobian_field=design,
+            gain=p["gain"],
+            regularization=p["regularization"],
+            max_iterations=300,
+            tol=1e-9,
+        )
+    else:
+        controller = EFCController.build(
+            model, gain=p["gain"], regularization=p["regularization"]
+        )
+    if estimator == "oracle":
+        sensor = OracleEstimator(p["input_field"])
+    elif estimator == "pairwise":
+        sensor = PairwiseEstimator(
+            p["input_field"],
+            p["model_field"],
+            tuple(p["probes"]),
+            p["dm_indices"],
+            detector=detector,
+            regularization=p["regularization"],
+        )
+    else:
+        sensor = KalmanEstimator.build(
+            model,
+            input_field=p["input_field"],
+            model_field=p["model_field"],
+            probes=p["probes"],
+            probe_dm=p["dm_indices"],
+        )
+    return close_dark_hole(
+        p["path"],
+        p["input_field"],
+        p["dm_indices"],
+        p["mask"],
+        n_steps=p["n_steps"],
+        controller=controller,
+        estimator=sensor,
+        key=key,
+    )
+
+
 def _histories():
     out = {}
     dig = dig_from_cold(n_steps=4)
     p = dig.params
     for name in ("oracle", "pairwise", "kalman"):
-        _, history = close_dark_hole(
-            p["path"],
-            p["input_field"],
-            p["dm_indices"],
-            p["mask"],
-            n_steps=p["n_steps"],
-            gain=p["gain"],
-            regularization=p["regularization"],
-            estimator=name,
-            model_field=p["model_field"],
-            probes=p["probes"],
-        )
+        _, history = _close(p, name)
         out[f"close_{name}"] = np.asarray(history)
     for algorithm in ("oracle-efc", "pairwise-efc", "kalman-efc"):
         result = run(dig, algorithm)
@@ -102,31 +155,22 @@ def test_driver_histories_match_stored_references():
     )
 
 
-@pytest.mark.parametrize("driver", ["close", "maintain"])
 @pytest.mark.parametrize(
     ("estimator", "message"),
     [("typo", "estimator must be"), ("pairwise", "requires probes")],
 )
-def test_bad_estimator_is_refused_before_the_model_build(
-    monkeypatch, driver, estimator, message
+def test_bad_maintenance_estimator_is_refused_before_the_model_build(
+    monkeypatch, estimator, message
 ):
     """Fails if an estimator typo or missing probes costs a Jacobian build."""
+    q = hold_against_drift(n_steps=2).params
 
-    if driver == "close":
-        p = dig_from_cold(n_steps=2).params
-        call = lambda: close_dark_hole(  # noqa: E731
-            p["path"],
-            p["input_field"],
-            p["dm_indices"],
-            p["mask"],
-            n_steps=2,
-            gain=p["gain"],
-            regularization=p["regularization"],
-            estimator=estimator,
-        )
-    else:
-        q = hold_against_drift(n_steps=2).params
-        call = lambda: maintain_dark_hole(  # noqa: E731
+    def fail(*args, **kw):
+        raise AssertionError("DarkZoneModel.build was called")
+
+    monkeypatch.setattr("tiptilt.maintenance.DarkZoneModel.build", fail)
+    with pytest.raises(ValueError, match=message):
+        maintain_dark_hole(
             q["path"],
             q["input_field"],
             q["dm_indices"],
@@ -140,14 +184,6 @@ def test_bad_estimator_is_refused_before_the_model_build(
             command0=q["command0"],
             estimator=estimator,
         )
-
-    def fail(*args, **kw):
-        raise AssertionError("DarkZoneModel.build was called")
-
-    monkeypatch.setattr("tiptilt.control.DarkZoneModel.build", fail)
-    monkeypatch.setattr("tiptilt.maintenance.DarkZoneModel.build", fail)
-    with pytest.raises(ValueError, match=message):
-        call()
 
 
 def test_testbed_pairwise_without_probes_raises_value_error():

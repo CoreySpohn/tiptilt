@@ -25,6 +25,7 @@ from hwoutils.leaves import as_float_leaf
 from hwoutils.precision import require_float64
 from physicaloptix import PhaseScreen
 
+from tiptilt._loop import _closed_loop, _mask_stats
 from tiptilt.sensing import zwfs_reconstruct
 
 
@@ -178,11 +179,8 @@ def run_pointing_loop(
             (drift.with_command(drift_table[frame]), corrector.with_command(command)),
         )
 
-    command = jnp.zeros(n_modes)
-    history = []
-    excess = []
-    residuals = []
-    for frame in range(n_steps):
+    def step(state, frame):
+        command, key = state
         outputs, _ = with_state(command, frame).propagate(input_field)
         image = jnp.abs(outputs[sense].data) ** 2
         if detector is not None:
@@ -193,15 +191,17 @@ def run_pointing_loop(
         )
         command = command - gain * estimate
         outputs, _ = with_state(command, frame).propagate(input_field)
-        dark_zone = outputs[science].data[mask]
-        history.append(jnp.mean(jnp.abs(dark_zone) ** 2))
-        excess.append(jnp.mean(jnp.abs(dark_zone - e_ref) ** 2))
-        residuals.append(drift_table[frame] + command)
+        history, excess = _mask_stats(outputs[science].data[mask], e_ref)
+        return (command, key), (history, excess, drift_table[frame] + command)
+
+    (command, _), (history, excess, residuals) = _closed_loop(
+        step, (jnp.zeros(n_modes), key), n_steps, True
+    )
     return {
         "command": command,
-        "history": jnp.stack(history),
-        "excess": jnp.stack(excess),
-        "residual_nm": jnp.stack(residuals),
+        "history": history,
+        "excess": excess,
+        "residual_nm": residuals,
     }
 
 

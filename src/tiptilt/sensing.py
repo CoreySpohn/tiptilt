@@ -482,15 +482,17 @@ class KalmanEstimator(AbstractEstimator):
 
     Wraps :class:`KalmanFieldEstimator` on the seam. Each step predicts the
     field change from the applied command delta through the model Jacobian
-    (unweighted), measures ONE probe pair, and updates the per-pixel filter.
-    The carried state is the filter plus the last command and the probe
-    cycle position.
+    (unweighted, kept from construction), measures ONE probe pair, and
+    updates the per-pixel filter. The carried state is the filter plus the
+    last command and the probe cycle position.
 
     Attributes:
         filter: The per-pixel Kalman filter.
         probes: Probe command vectors, cycled one per step.
         step_index: Position in the probe cycle.
         last_command: The command the previous estimate was made at.
+        g_unweighted: The model's dark-zone Jacobian without its stack
+            weights, shape ``(n_stack, n_total)``.
         input_field: The true entrance field.
         model_field: The design entrance field.
         probe_dm: Stage index of the probe mirror.
@@ -501,6 +503,7 @@ class KalmanEstimator(AbstractEstimator):
     probes: tuple
     step_index: Array = eqx.field(converter=as_leaf)
     last_command: Array
+    g_unweighted: Array = eqx.field(converter=as_complex_leaf)
     input_field: eqx.Module
     model_field: eqx.Module
     probe_dm: int = eqx.field(static=True)
@@ -539,6 +542,9 @@ class KalmanEstimator(AbstractEstimator):
 
         Returns:
             A ``KalmanEstimator``.
+
+        Raises:
+            ValueError: If the model has no materialized Jacobian.
         """
         require_float64(
             "KalmanEstimator.build",
@@ -550,6 +556,11 @@ class KalmanEstimator(AbstractEstimator):
             process_noise,
             measurement_noise,
         )
+        if not model.has_jacobian:
+            raise ValueError(
+                "KalmanEstimator needs a materialized Jacobian; build the "
+                "DarkZoneModel with materialize_jacobian=True"
+            )
         return cls(
             filter=KalmanFieldEstimator.init(
                 model.stack_weights.shape[0],
@@ -560,6 +571,10 @@ class KalmanEstimator(AbstractEstimator):
             probes=tuple(probes),
             step_index=0,
             last_command=jnp.zeros(model.n_total),
+            # The filter state is the UNWEIGHTED per-(wavelength, pixel) field,
+            # so predict with the unweighted field change; the sqrt-weighting
+            # enters only in the controller's residual.
+            g_unweighted=model.g_dz / model.stack_weights[:, jnp.newaxis],
             input_field=input_field,
             model_field=model_field,
             probe_dm=probe_dm,
@@ -569,11 +584,7 @@ class KalmanEstimator(AbstractEstimator):
     def estimate(self, model, command, *, key=None):
         """Predict through the command delta, update from one probe pair."""
         require_float64("KalmanEstimator.estimate", self, model, command)
-        # The filter state is the UNWEIGHTED per-(wavelength, pixel) field, so
-        # predict with the unweighted field change; the sqrt-weighting enters
-        # only in the controller's residual.
-        g_unweighted = model.g_dz / model.stack_weights[:, jnp.newaxis]
-        field_change = g_unweighted @ (command - self.last_command)
+        field_change = self.g_unweighted @ (command - self.last_command)
         probe = self.probes[int(self.step_index) % len(self.probes)]
         probe_field, diff = probe_measurement(
             model.set_commands(command),

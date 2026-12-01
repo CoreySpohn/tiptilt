@@ -18,8 +18,9 @@ from physicaloptix import (
     Stage,
 )
 
-from tiptilt.control import close_dark_hole
+from tiptilt.control import DarkZoneModel, EFCController, close_dark_hole
 from tiptilt.maintenance import maintain_dark_hole, maintained_residual_field
+from tiptilt.sensing import OracleEstimator
 
 EPOCH = Epoch()
 
@@ -97,7 +98,17 @@ def _dug_command0(path, field, mask):
     # The export's contract: a maintenance loop about a DUG operating point,
     # so excursions stay drift-scale and the linearization is tight.
     command0, _ = close_dark_hole(
-        path, field, 1, mask, n_steps=10, gain=0.6, regularization=1e-9
+        path,
+        field,
+        1,
+        mask,
+        n_steps=10,
+        controller=EFCController.build(
+            DarkZoneModel.build(path, 1, mask, jacobian_field=field),
+            gain=0.6,
+            regularization=1e-9,
+        ),
+        estimator=OracleEstimator(field),
     )
     return command0
 
