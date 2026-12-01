@@ -165,21 +165,22 @@ class TestRegimeSupport:
             with pytest.raises(ValueError, match="not supported"):
                 run(scenario, algorithm)
 
-    def test_declared_support_matches_the_runners(self):
-        # The runners of these regimes read only the gain; any estimator or
-        # controller name beyond these would be reported under a false name.
-        honored = {
-            "maintain": {"oracle-efc", "open-loop"},
-            "multichannel": {"feedforward", "open-loop"},
-            "pointing": {"lowfs-integrator", "open-loop"},
-        }
-        for regime, names in honored.items():
-            declared = {
-                n
-                for n, spec in ALGORITHMS.items()
-                if regime in spec.get("regimes", ("dig",))
-            }
-            assert declared == names
+    @pytest.mark.parametrize("regime", ["maintain", "multichannel", "pointing"])
+    def test_open_loop_differs_from_the_closed_algorithm(
+        self, regime_scenarios, regime
+    ):
+        # Pins that the runner reads the gain: a runner that ignored it would
+        # give open-loop and the closed loop the same history.
+        closed = {
+            "maintain": "oracle-efc",
+            "multichannel": "feedforward",
+            "pointing": "lowfs-integrator",
+        }[regime]
+        scenario = regime_scenarios[regime]
+        with jax.enable_x64(True):
+            open_loop = np.asarray(run(scenario, "open-loop").history)
+            loop = np.asarray(run(scenario, closed).history)
+        assert not np.allclose(open_loop, loop, rtol=1e-3, atol=0.0)
 
     def test_ignored_algorithm_on_maintain_raises(self, regime_scenarios):
         with pytest.raises(ValueError, match=r"pairwise-efc.*maintain"):
@@ -198,11 +199,44 @@ class TestRegimeSupport:
         finally:
             del ALGORITHMS["custom"]
 
-    def test_dig_algorithms_give_different_histories(self, regime_scenarios):
-        scenario = regime_scenarios["dig"]
-        efc = run(scenario, "oracle-efc").history
-        stroke = run(scenario, "oracle-strokemin").history
-        assert not np.allclose(np.asarray(efc), np.asarray(stroke))
+    def test_every_dig_algorithm_gives_a_distinct_history(self):
+        # A dig runner that ignored the estimator or the controller would make
+        # two of these coincide. Three steps: the predictive law matches EFC
+        # on the first two, and pairwise differs from oracle EFC by 1e-3.
+        names = [
+            n for n in ALGORITHMS if "dig" in ALGORITHMS[n].get("regimes", ("dig",))
+        ]
+        assert len(names) >= 6  # five laws plus open-loop
+        with jax.enable_x64(True):
+            scenario = dig_from_cold(n_steps=3)
+            histories = {n: np.asarray(run(scenario, n).history) for n in names}
+        for i, first in enumerate(names):
+            for second in names[i + 1 :]:
+                assert not np.allclose(
+                    histories[first], histories[second], rtol=1e-4, atol=0.0
+                ), (first, second)
+
+    @pytest.mark.parametrize("regimes", ["dig", ["dig"], ("digg",), ("dig", "x"), None])
+    def test_malformed_regimes_raise_naming_the_valid_ones(
+        self, regime_scenarios, regimes
+    ):
+        ALGORITHMS["custom"] = {
+            "estimator": ALGORITHMS["oracle-efc"]["estimator"],
+            "controller": "efc",
+            "gain": None,
+            "regimes": regimes,
+        }
+        try:
+            with pytest.raises(ValueError, match=r"custom.*multichannel"):
+                run(regime_scenarios["dig"], "custom")
+            with pytest.raises(ValueError, match="custom"):
+                sweep(
+                    {"dig": regime_scenarios["dig"]},
+                    ["custom"],
+                    skip_unsupported=True,
+                )
+        finally:
+            del ALGORITHMS["custom"]
 
     def test_sweep_skip_unsupported_drops_the_pair(self, regime_scenarios):
         table = sweep(

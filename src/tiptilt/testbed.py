@@ -178,6 +178,7 @@ _ALL = ("dig", "maintain", "multichannel", "pointing")
 
 # ``regimes`` names the regimes whose runner honors the entry's estimator and
 # controller; an entry without the key (a user registration) means ``("dig",)``.
+# The value must be a tuple of regime names; anything else raises ValueError.
 # The maintain, multichannel and pointing runners read only the gain, so the
 # entries they cannot honor are refused rather than run under another name.
 ALGORITHMS = {
@@ -232,8 +233,19 @@ ALGORITHMS = {
 }
 
 
+def _regimes_of(algorithm):
+    """The validated ``regimes`` of a registered algorithm (default dig only)."""
+    regimes = ALGORITHMS[algorithm].get("regimes", _DIG)
+    if not isinstance(regimes, tuple) or not set(regimes) <= set(_ALL):
+        raise ValueError(
+            f"algorithm {algorithm!r} has regimes={regimes!r}; it must be a "
+            f"tuple of regime names drawn from {list(_ALL)}"
+        )
+    return regimes
+
+
 def _supports(algorithm, regime):
-    return regime in ALGORITHMS[algorithm].get("regimes", _DIG)
+    return regime in _regimes_of(algorithm)
 
 
 def _supported_names(regime):
