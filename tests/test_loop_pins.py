@@ -10,11 +10,22 @@ are in ``data/close_variants.npz``, ``data/maintained_residual.npz`` and
 only freedom is the XLA reduction order of the dark-zone sums, the conjugate
 gradient products and the least-squares solves.
 
-Bound: ``ulps(N_ULPS, peak)`` with ``peak`` the largest magnitude of each
-stored array. The references were made on the Mac CPU build, where a rerun
-matches them exactly; ``N_ULPS`` is the allowance carried over from the
-estimator pins for the reduction order of another XLA build. The Linux maxima
-of these keys have not been measured.
+Bounds: ``ulps(N_ULPS, peak)`` with ``peak`` the largest magnitude of each
+stored array, for the keys that are direct linear algebra. The references were
+made on the Mac CPU build, where a rerun matches them exactly. The matrix-free
+controller (conjugate gradient to a tolerance) and the closed channel and
+pointing loops amplify the round-off of another XLA build (the Linux runner),
+so those keys are held to a relative-to-peak bound of four times the largest
+Linux-vs-macOS difference measured for that family:
+
+- matrix-free histories: 5.3e-13 of peak (``oracle_matrix_free``,
+  ``pairwise_matrix_free``);
+- matrix-free command: 1.1e-13 of peak;
+- channel contrasts of the ``ncpa`` and ``dual`` loops: 1.3e-11 of peak;
+- pointing history and residual: 4.4e-14 of peak.
+
+Every other key keeps ``N_ULPS``. The bounds stay far below the change a
+different conjugate-gradient tolerance or loop gain makes.
 
 Regenerate with ``TIPTILT_REGEN_GOLDEN=1``.
 """
@@ -25,7 +36,7 @@ import jax
 import numpy as np
 import pytest
 from hwoutils.epoch import Epoch
-from hwoutils.testing import PeakUlps, stored_reference
+from hwoutils.testing import PeakRtol, PeakUlps, stored_reference
 from optixstuff import FocalResponse
 from optixstuff.grids import Frame, PixelGrid
 
@@ -50,6 +61,10 @@ from tiptilt.testbed import (
 
 DATA = Path(__file__).parent / "data"
 N_ULPS = 64  # tol: algorithm, the estimator pins' cross-platform allowance
+CG_HISTORY_RTOL = 2.2e-12  # tol: algorithm, 4x the Linux-vs-macOS drift of CG history
+CG_COMMAND_RTOL = 4.6e-13  # tol: algorithm, 4x the Linux-vs-macOS drift of CG command
+CHANNEL_RTOL = 5.2e-11  # tol: algorithm, 4x the Linux-vs-macOS drift of channels
+POINTING_RTOL = 1.8e-13  # tol: algorithm, 4x the Linux-vs-macOS drift of pointing
 REGEN = "TIPTILT_REGEN_GOLDEN"
 
 pytestmark = pytest.mark.float64_only(reason="wavefront control")
@@ -184,10 +199,26 @@ def _channel_loops():
     return out
 
 
+def _close_bound(key):
+    if key == "oracle_matrix_free_command":
+        return PeakRtol(CG_COMMAND_RTOL)
+    if key.endswith("matrix_free"):
+        return PeakRtol(CG_HISTORY_RTOL)
+    return PeakUlps(N_ULPS)
+
+
+def _channel_bound(key):
+    if key.startswith("pointing"):
+        return PeakRtol(POINTING_RTOL)
+    if key.startswith(("ncpa_", "dual_")) and key.endswith(("_sci", "_wfs")):
+        return PeakRtol(CHANNEL_RTOL)
+    return PeakUlps(N_ULPS)
+
+
 def test_close_dark_hole_variants_match_stored_references():
     """Fails if the matrix-free or keyed-detector loop changes its history."""
     stored_reference(
-        DATA / "close_variants.npz", None, _close_variants(), PeakUlps(N_ULPS), REGEN
+        DATA / "close_variants.npz", None, _close_variants(), _close_bound, REGEN
     )
 
 
@@ -205,5 +236,5 @@ def test_maintained_residual_matches_stored_references():
 def test_channel_and_pointing_loops_match_stored_references():
     """Fails if a cross-channel or pointing history changes."""
     stored_reference(
-        DATA / "channel_loops.npz", None, _channel_loops(), PeakUlps(N_ULPS), REGEN
+        DATA / "channel_loops.npz", None, _channel_loops(), _channel_bound, REGEN
     )
