@@ -19,7 +19,7 @@ from physicaloptix import (
 
 from tiptilt.control import DarkZoneModel, EFCController, close_dark_hole
 from tiptilt.maintenance import maintain_dark_hole, make_detector
-from tiptilt.sensing import OracleEstimator, probe_set
+from tiptilt.sensing import OracleEstimator, PairwiseEstimator, probe_set
 
 WL = 500.0
 _KS = [(3, 1), (3, 0), (2, 1), (4, 1)]
@@ -90,6 +90,36 @@ def _drift_fn(table, dt_s):
     return drift
 
 
+def _dig(path, field, mask, *, n_steps):
+    """Dig the hole cold with the oracle loop: ``(command, history)``."""
+    model = DarkZoneModel.build(path, 1, mask, jacobian_field=field)
+    return close_dark_hole(
+        model,
+        EFCController.build(model, gain=0.6, regularization=1e-8),
+        OracleEstimator(field),
+        n_steps=n_steps,
+    )
+
+
+def _maintain(
+    path, field, mask, *, gain, command0, linearize=True, probes=None, **loop
+):
+    """The maintenance loop on an oracle, or on a pairwise sensor given probes."""
+    model = DarkZoneModel.build(
+        path,
+        1,
+        mask,
+        jacobian_field=field,
+        operating_point=command0 if linearize else None,
+    )
+    controller = EFCController.build(model, gain=gain, regularization=1e-8)
+    if probes is None:
+        sensor = OracleEstimator(field)
+    else:
+        sensor = PairwiseEstimator(field, field, tuple(probes), 1, regularization=1e-8)
+    return maintain_dark_hole(model, controller, sensor, command0=command0, **loop)
+
+
 @pytest.mark.float64_only(reason="wavefront control")
 class TestMaintainDarkHole:
     @pytest.mark.slow
@@ -97,19 +127,7 @@ class TestMaintainDarkHole:
         """Dig first, then drift: the maintenance regime. A frozen command
         loses the dug hole to the drift; the maintained loop holds it."""
         path, field, mask = _setup()
-        command0, _ = close_dark_hole(
-            path,
-            field,
-            1,
-            mask,
-            n_steps=15,
-            controller=EFCController.build(
-                DarkZoneModel.build(path, 1, mask, jacobian_field=field),
-                gain=0.6,
-                regularization=1e-8,
-            ),
-            estimator=OracleEstimator(field),
-        )
+        command0, _ = _dig(path, field, mask, n_steps=15)
         n_steps, dt_s = 12, 10.0
         table = _ramp_drift(n_steps, 4, scale_nm=0.3)
         drift = _drift_fn(table, dt_s)
@@ -118,30 +136,17 @@ class TestMaintainDarkHole:
             drift_stage=0,
             n_steps=n_steps,
             dt_s=dt_s,
-            regularization=1e-8,
-            command0=command0,
         )
-        _, held = maintain_dark_hole(path, field, 1, mask, gain=0.7, **common)
-        _, static = maintain_dark_hole(path, field, 1, mask, gain=0.0, **common)
+        kw = dict(command0=command0, **common)
+        _, held = _maintain(path, field, mask, gain=0.7, **kw)
+        _, static = _maintain(path, field, mask, gain=0.0, **kw)
         assert float(static[-1]) > 10.0 * float(static[0])  # drift wrecks it
         assert float(held[-1]) < 0.1 * float(static[-1])  # the loop holds it
 
     @pytest.mark.slow
     def test_pairwise_maintenance_holds_honestly(self):
         path, field, mask = _setup()
-        command0, _ = close_dark_hole(
-            path,
-            field,
-            1,
-            mask,
-            n_steps=15,
-            controller=EFCController.build(
-                DarkZoneModel.build(path, 1, mask, jacobian_field=field),
-                gain=0.6,
-                regularization=1e-8,
-            ),
-            estimator=OracleEstimator(field),
-        )
+        command0, _ = _dig(path, field, mask, n_steps=15)
         n_steps, dt_s = 12, 10.0
         table = _ramp_drift(n_steps, 4)
         drift = _drift_fn(table, dt_s)
@@ -152,21 +157,10 @@ class TestMaintainDarkHole:
             drift_stage=0,
             n_steps=n_steps,
             dt_s=dt_s,
-            regularization=1e-8,
-            command0=command0,
         )
-        _, held = maintain_dark_hole(
-            path,
-            field,
-            1,
-            mask,
-            gain=0.7,
-            estimator="pairwise",
-            model_field=field,
-            probes=probes,
-            **common,
-        )
-        _, static = maintain_dark_hole(path, field, 1, mask, gain=0.0, **common)
+        kw = dict(command0=command0, **common)
+        _, held = _maintain(path, field, mask, gain=0.7, probes=probes, **kw)
+        _, static = _maintain(path, field, mask, gain=0.0, **kw)
         assert float(held[-1]) < 0.3 * float(static[-1])
 
     @pytest.mark.slow
@@ -174,19 +168,7 @@ class TestMaintainDarkHole:
         """Maintaining a DUG hole: linearizing at the dug command tracks the
         drift better than the cold (zeros) Jacobian."""
         path, field, mask = _setup(aberration_nm=12.0)
-        command0, dig_hist = close_dark_hole(
-            path,
-            field,
-            1,
-            mask,
-            n_steps=12,
-            controller=EFCController.build(
-                DarkZoneModel.build(path, 1, mask, jacobian_field=field),
-                gain=0.6,
-                regularization=1e-8,
-            ),
-            estimator=OracleEstimator(field),
-        )
+        command0, dig_hist = _dig(path, field, mask, n_steps=12)
         n_steps, dt_s = 10, 10.0
         table = _random_walk(n_steps, 4, scale_nm=0.2, seed=2)
         drift = _drift_fn(table, dt_s)
@@ -195,14 +177,10 @@ class TestMaintainDarkHole:
             drift_stage=0,
             n_steps=n_steps,
             dt_s=dt_s,
-            gain=0.7,
-            regularization=1e-8,
-            command0=command0,
         )
-        _, warm = maintain_dark_hole(path, field, 1, mask, **common)
-        _, cold = maintain_dark_hole(
-            path, field, 1, mask, **{**common, "linearize_at_command0": False}
-        )
+        kw = dict(gain=0.7, command0=command0, **common)
+        _, warm = _maintain(path, field, mask, **kw)
+        _, cold = _maintain(path, field, mask, linearize=False, **kw)
         assert float(warm[-1]) <= float(cold[-1]) * 1.05
         assert float(warm[-1]) < 0.2 * float(dig_hist[0])  # still a dark hole
 

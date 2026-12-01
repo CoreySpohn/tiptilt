@@ -54,7 +54,12 @@ from tiptilt.control import (
 from tiptilt.lowfs import run_pointing_loop
 from tiptilt.maintenance import maintain_dark_hole
 from tiptilt.multichannel import run_multichannel
-from tiptilt.sensing import OracleEstimator, make_estimator, probe_set
+from tiptilt.sensing import (
+    KalmanEstimator,
+    OracleEstimator,
+    PairwiseEstimator,
+    probe_set,
+)
 
 WL = 500.0
 DIAM_M = 0.02
@@ -134,23 +139,42 @@ def compute_metrics(history, command, *, stroke_cap_nm=None):
 # Algorithms: name -> (estimator builder, controller builder) on the seams.
 
 
-def _estimator(kind):
-    """The estimator entry for one kind: ``(scenario, model) -> params -> sensor``."""
+def _estimator(build):
+    """An estimator entry: ``(scenario, model) -> params -> sensor``."""
 
     def entry(scenario, model):
         del scenario
-        return lambda p: make_estimator(
-            kind,
-            model,
-            input_field=p["input_field"],
-            model_field=p.get("model_field"),
-            probes=p.get("probes"),
-            probe_dm=p.get("probe_dm"),
-            detector=p.get("detector"),
-            regularization=p.get("regularization", 0.0),
-        )
+        return lambda p: build(model, p)
 
     return entry
+
+
+def _oracle(model, p):
+    del model
+    return OracleEstimator(p["input_field"])
+
+
+def _probed(model, p):
+    """The scenario keys the probing estimators share, with their defaults."""
+    if p.get("probes") is None:
+        raise ValueError("a probing estimator requires probes")
+    return dict(
+        input_field=p["input_field"],
+        model_field=p.get("model_field") or p["input_field"],
+        probes=tuple(p["probes"]),
+        probe_dm=model.indices[0] if p.get("probe_dm") is None else p["probe_dm"],
+        detector=p.get("detector"),
+    )
+
+
+def _pairwise(model, p):
+    return PairwiseEstimator(
+        **_probed(model, p), regularization=p.get("regularization", 0.0)
+    )
+
+
+def _kalman(model, p):
+    return KalmanEstimator.build(model, **_probed(model, p))
 
 
 _DIG = ("dig",)
@@ -162,37 +186,38 @@ _ALL = ("dig", "maintain", "multichannel", "pointing")
 # The estimator entry reads these scenario-param keys: ``input_field`` (required),
 # ``model_field``, ``probes``, ``probe_dm``, ``detector`` and ``regularization``.
 # Missing ``probe_dm`` defaults to the dark-zone model's first mirror and missing
-# ``regularization`` to 0.0, as in ``close_dark_hole`` and ``maintain_dark_hole``;
-# a pairwise or kalman entry without ``probes`` raises ValueError.
+# ``regularization`` to 0.0; a pairwise or kalman entry without ``probes`` raises
+# ValueError. The built-in estimator entries construct the estimator objects
+# directly; the registry names (``oracle-efc`` and so on) are the testbed's own.
 # The maintain, multichannel and pointing runners read only the gain, so the
 # entries they cannot honor are refused rather than run under another name.
 ALGORITHMS = {
     "oracle-efc": {
-        "estimator": _estimator("oracle"),
+        "estimator": _estimator(_oracle),
         "controller": "efc",
         "gain": None,
         "regimes": ("dig", "maintain"),
     },
     "pairwise-efc": {
-        "estimator": _estimator("pairwise"),
+        "estimator": _estimator(_pairwise),
         "controller": "efc",
         "gain": None,
         "regimes": _DIG,
     },
     "kalman-efc": {
-        "estimator": _estimator("kalman"),
+        "estimator": _estimator(_kalman),
         "controller": "efc",
         "gain": None,
         "regimes": _DIG,
     },
     "oracle-strokemin": {
-        "estimator": _estimator("oracle"),
+        "estimator": _estimator(_oracle),
         "controller": "strokemin",
         "gain": None,
         "regimes": _DIG,
     },
     "oracle-predictive": {
-        "estimator": _estimator("oracle"),
+        "estimator": _estimator(_oracle),
         "controller": "predictive",
         "gain": None,
         "regimes": _DIG,
@@ -210,7 +235,7 @@ ALGORITHMS = {
         "regimes": ("pointing",),
     },
     "open-loop": {
-        "estimator": _estimator("oracle"),
+        "estimator": _estimator(_oracle),
         "controller": "efc",
         "gain": 0.0,
         "regimes": _ALL,
@@ -285,18 +310,21 @@ def _run_dig(scenario, spec):
 def _run_maintain(scenario, spec):
     p = scenario.params
     gain = spec["gain"] if spec["gain"] is not None else p["gain"]
-    command, history = maintain_dark_hole(
+    model = DarkZoneModel.build(
         p["path"],
-        p["input_field"],
         p["dm_indices"],
         p["mask"],
+        jacobian_field=p["input_field"],
+        operating_point=p.get("command0"),
+    )
+    command, history = maintain_dark_hole(
+        model,
+        _controller_for(spec["controller"], model, p, gain),
+        spec["estimator"](scenario, model)(p),
         drift=p["drift"],
         drift_stage=p["drift_stage"],
         n_steps=p["n_steps"],
         dt_s=p["dt_s"],
-        gain=gain,
-        regularization=p["regularization"],
-        command0=p.get("command0"),
     )
     return RunResult(
         history=history,
@@ -614,13 +642,10 @@ def hold_against_drift(npix=16, n_steps=12):
     )
     model = DarkZoneModel.build(path, 1, mask, jacobian_field=input_field)
     command0, _ = close_dark_hole(
-        path,
-        input_field,
-        1,
-        mask,
+        model,
+        EFCController.build(model, gain=0.6, regularization=1e-8),
+        OracleEstimator(input_field),
         n_steps=15,
-        controller=EFCController.build(model, gain=0.6, regularization=1e-8),
-        estimator=OracleEstimator(input_field),
     )
     directions = np.asarray([1.0, -0.7, 0.4, 0.9])
     table = jnp.asarray(np.arange(1, n_steps + 1)[:, None] * 0.3 * directions[None, :])

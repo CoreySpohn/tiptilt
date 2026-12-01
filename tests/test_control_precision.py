@@ -244,9 +244,7 @@ def test_kalman_requires_float64(refuses, model, scenario):
         probes=probes,
         probe_dm=1,
     )
-    estimator = tt.KalmanEstimator(
-        prior, probes, 0, command, jnp.zeros((1, 1), jnp.complex64), field, field, 1
-    )
+    estimator = tt.KalmanEstimator(prior, probes, 0, command, field, field, 1)
     refuses(estimator.estimate, model, command)
 
 
@@ -261,22 +259,23 @@ def test_loop_drivers_require_float64(refuses, model, scenario):
     p = scenario.params
     field = p["input_field"]
     loop = dict(n_steps=1, gain=0.5, regularization=0.1)
-    args = (model.path, field, 1, model.mask)
-    seams = dict(
-        controller=tt.EFCController(
+    seams = (
+        model,
+        tt.EFCController(
             jnp.zeros((1, 2), model.stack_weights.dtype),
             model.stack_weights,
             jnp.asarray(0.5, model.stack_weights.dtype),
         ),
-        estimator=tt.OracleEstimator(field),
+        tt.OracleEstimator(field),
     )
-    refuses(tt.close_dark_hole, *args, n_steps=1, **seams)
-    maintenance = dict(drift=lambda _: model.operating_point, drift_stage=0, dt_s=1.0)
-    refuses(tt.maintain_dark_hole, *args, **loop, **maintenance)
+    refuses(tt.close_dark_hole, *seams, n_steps=1)
+    maintenance = dict(
+        drift=lambda _: model.operating_point, drift_stage=0, n_steps=1, dt_s=1.0
+    )
+    refuses(tt.maintain_dark_hole, *seams, **maintenance)
     refuses(
         tt.maintained_residual_field,
-        *args,
-        **loop,
+        *seams,
         **maintenance,
         epoch=Epoch(),
         through="maintain_dark_hole",

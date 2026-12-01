@@ -70,26 +70,35 @@ def _ramp_drift(scale_nm=0.3):
     return eps
 
 
-COMMON = dict(
-    drift_stage=0,
-    n_steps=6,
-    dt_s=1.0,
-    gain=0.7,
-    regularization=1e-9,
-)
+COMMON = dict(drift_stage=0, n_steps=6, dt_s=1.0)
+
+
+def _loop(path, field, mask, *, command0=None, gain=0.7):
+    """The model linearized at ``command0``, its EFC law and the oracle sensor."""
+    model = DarkZoneModel.build(
+        path, 1, mask, jacobian_field=field, operating_point=command0
+    )
+    return (
+        model,
+        EFCController.build(model, gain=gain, regularization=1e-9),
+        OracleEstimator(field),
+    )
 
 
 def test_maintain_returns_trajectory_when_asked():
     path, field, mask = _setup()
     command, history, trajectory = maintain_dark_hole(
-        path, field, 1, mask, drift=_ramp_drift(), return_trajectory=True, **COMMON
+        *_loop(path, field, mask),
+        drift=_ramp_drift(),
+        return_trajectory=True,
+        **COMMON,
     )
     assert trajectory.shape == (COMMON["n_steps"], command.shape[0])
     # frame 0 is the pre-correction operating point (command0 = zeros here)
     assert jnp.allclose(trajectory[0], jnp.zeros_like(command))
     # the classic 2-tuple contract is unchanged
     command2, history2 = maintain_dark_hole(
-        path, field, 1, mask, drift=_ramp_drift(), **COMMON
+        *_loop(path, field, mask), drift=_ramp_drift(), **COMMON
     )
     assert jnp.allclose(command2, command) and jnp.allclose(history2, history)
 
@@ -97,18 +106,12 @@ def test_maintain_returns_trajectory_when_asked():
 def _dug_command0(path, field, mask):
     # The export's contract: a maintenance loop about a DUG operating point,
     # so excursions stay drift-scale and the linearization is tight.
+    model = DarkZoneModel.build(path, 1, mask, jacobian_field=field)
     command0, _ = close_dark_hole(
-        path,
-        field,
-        1,
-        mask,
+        model,
+        EFCController.build(model, gain=0.6, regularization=1e-9),
+        OracleEstimator(field),
         n_steps=10,
-        controller=EFCController.build(
-            DarkZoneModel.build(path, 1, mask, jacobian_field=field),
-            gain=0.6,
-            regularization=1e-9,
-        ),
-        estimator=OracleEstimator(field),
     )
     return command0
 
@@ -121,21 +124,12 @@ def test_realized_field_matches_direct_propagation():
     """
     path, field, mask = _setup()
     command0 = _dug_command0(path, field, mask)
+    loop = _loop(path, field, mask, command0=command0)
     residual, _history = maintained_residual_field(
-        path,
-        field,
-        1,
-        mask,
-        drift=_ramp_drift(),
-        command0=command0,
-        **COMMON,
-        epoch=EPOCH,
+        *loop, drift=_ramp_drift(), **COMMON, epoch=EPOCH
     )
     _, _, trajectory = maintain_dark_hole(
-        path,
-        field,
-        1,
-        mask,
+        *loop,
         drift=_ramp_drift(),
         command0=command0,
         return_trajectory=True,
@@ -172,13 +166,12 @@ def test_realized_field_matches_direct_propagation():
 def test_seam_contract_and_closed_beats_open():
     path, field, mask = _setup()
     command0 = _dug_command0(path, field, mask)
-    kwargs = dict(drift=_ramp_drift(), command0=command0)
+    kwargs = dict(drift=_ramp_drift(), **COMMON, epoch=EPOCH)
     closed, _ = maintained_residual_field(
-        path, field, 1, mask, **kwargs, **COMMON, epoch=EPOCH
+        *_loop(path, field, mask, command0=command0), **kwargs
     )
-    open_kwargs = {**COMMON, "gain": 0.0}
     opened, _ = maintained_residual_field(
-        path, field, 1, mask, **kwargs, **open_kwargs, epoch=EPOCH
+        *_loop(path, field, mask, command0=command0, gain=0.0), **kwargs
     )
     assert isinstance(closed, AbstractSpeckleField)
     late = (COMMON["n_steps"] - 1) * COMMON["dt_s"]

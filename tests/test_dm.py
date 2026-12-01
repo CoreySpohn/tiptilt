@@ -160,18 +160,12 @@ class TestDeformableMirror:
         )
         fxg, fyg = map(np.asarray, focal.coordinates())
         mask = jnp.asarray((np.abs(fxg - 3.0) < 0.8) & (np.abs(fyg - 1.0) < 0.8))
+        model = DarkZoneModel.build(path, 0, mask, jacobian_field=field)
         command, history = close_dark_hole(
-            path,
-            field,
-            0,
-            mask,
+            model,
+            EFCController.build(model, gain=0.6, regularization=1e-6),
+            OracleEstimator(field),
             n_steps=12,
-            controller=EFCController.build(
-                DarkZoneModel.build(path, 0, mask, jacobian_field=field),
-                gain=0.6,
-                regularization=1e-6,
-            ),
-            estimator=OracleEstimator(field),
         )
         assert command.shape == (dm.n_active,)  # actuator-space command
         # An actuator DM has FITTING ERROR (a Gaussian-influence lattice
@@ -252,18 +246,12 @@ class TestActuatorLattice:
         )
         fxg, fyg = map(np.asarray, focal.coordinates())
         mask = jnp.asarray((np.abs(fxg - 3.0) < 0.8) & (np.abs(fyg - 1.0) < 0.8))
+        model = DarkZoneModel.build(path, 0, mask, jacobian_field=field)
         command, history = close_dark_hole(
-            path,
-            field,
-            0,
-            mask,
+            model,
+            EFCController.build(model, gain=0.6, regularization=1e-6),
+            OracleEstimator(field),
             n_steps=12,
-            controller=EFCController.build(
-                DarkZoneModel.build(path, 0, mask, jacobian_field=field),
-                gain=0.6,
-                regularization=1e-6,
-            ),
-            estimator=OracleEstimator(field),
         )
         assert command.shape == (n * n,)
         assert float(history[-1]) < 0.1 * float(history[0])

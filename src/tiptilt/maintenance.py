@@ -32,8 +32,8 @@ from optixstuff.spectral import Quadrature
 from physicaloptix import PhaseScreen
 
 from tiptilt._loop import _closed_loop
-from tiptilt.control import DarkZoneModel, EFCController, as_indices
-from tiptilt.sensing import check_estimator, make_estimator
+from tiptilt.control import AbstractController, DarkZoneModel
+from tiptilt.sensing import AbstractEstimator
 from tiptilt.speckle import TabulatedSpeckleField
 
 
@@ -91,45 +91,42 @@ def make_detector(
 
 
 def maintain_dark_hole(
-    path,
-    input_field,
-    dm_indices,
-    dark_zone_mask,
+    model,
+    controller,
+    estimator,
     *,
     drift,
     drift_stage,
     n_steps,
     dt_s,
-    gain,
-    regularization,
     command0=None,
-    linearize_at_command0=True,
-    controller=None,
-    estimator="oracle",
-    model_field=None,
-    probes=None,
-    probe_dm=None,
-    detector=None,
     key=None,
-    process_noise=1e-10,
-    measurement_noise=1e-16,
     return_trajectory=False,
     start_time_d=0.0,
 ):
     """Hold a dark hole against injected wavefront drift.
 
     Each step: advance the drift trajectory on the TRUE system's
-    wavefront-error screen, measure (via the chosen estimator, optionally
-    through a noisy detector), and correct with the controller built ONCE at
-    the operating point. The model side (Jacobian, probe model) never sees
-    the drift, so the loop is honest by construction.
+    wavefront-error screen, measure (via the estimator, optionally through a
+    noisy detector), and correct with the controller built ONCE at the
+    operating point. The model, the controller and the estimator are built by
+    the caller exactly as for :func:`tiptilt.control.close_dark_hole`: the
+    model owns the path, the mirrors, the dark-zone mask and the pixel weights,
+    and the true entrance field is ``estimator.input_field``. Linearize the
+    model at the held command (``DarkZoneModel.build(..., operating_point=
+    command0)``, the honest maintenance operating point). The model side
+    (Jacobian, probe model) never sees the drift, so the loop is honest by
+    construction. A zero-gain controller is the open-loop reference.
 
     Args:
-        path: The ``OpticalPath`` containing both the drift screen and the
-            deformable mirrors.
-        input_field: The true entrance field.
-        dm_indices: DM stage index or tuple of indices.
-        dark_zone_mask: Boolean focal-plane dark-zone mask.
+        model: The ``DarkZoneModel`` of the loop; its path contains both the
+            drift screen and the deformable mirrors.
+        controller: An ``AbstractController`` built on that model, for example
+            ``EFCController.build(model, gain=..., regularization=...)`` or a
+            ``PredictiveController``.
+        estimator: An ``AbstractEstimator`` carrying the true ``input_field``,
+            for example ``OracleEstimator(input_field)``, ``PairwiseEstimator``
+            or ``KalmanEstimator.build(model, ...)``.
         drift: A ``TabulatedSpeckleField`` (its ``coefficients``, read at
             ``elapsed_s(time_d)``) or any ``callable(time_d) -> coefficients``
             for the drift screen.
@@ -137,22 +134,9 @@ def maintain_dark_hole(
             carries the drift.
         n_steps: Number of maintenance frames.
         dt_s: Seconds per frame (the drift clock).
-        gain: Loop gain (0 disables correction -- the open-loop reference).
-        regularization: Tikhonov term of the default EFC controller.
-        command0: The pre-dug DM command to hold (defaults to zeros).
-        linearize_at_command0: Build the Jacobian at ``command0`` (the honest
-            maintenance operating point); ``False`` reuses the cold Jacobian.
-        controller: Optional ``AbstractController`` overriding the default
-            EFC (e.g. a ``PredictiveController``).
-        estimator: ``"oracle"``, ``"pairwise"``, or ``"kalman"``.
-        model_field: Design entrance field for the honest estimators.
-        probes: Probe commands (required for the estimated loops).
-        probe_dm: Probe mirror stage index; defaults to the first DM.
-        detector: Optional noise model ``callable(image, key) -> image``.
+        command0: The pre-dug DM command to hold; defaults to the model's
+            operating point (zeros unless the model was linearized elsewhere).
         key: PRNG key for the detector, split per frame.
-        process_noise: Kalman process-noise variance (drift-tuned random
-            walk; larger than the dig-from-cold default).
-        measurement_noise: Kalman measurement-noise variance.
         start_time_d: Scene days at the first frame.
         return_trajectory: Also return the per-frame command trajectory
             (the command HELD during each frame, aligned with the history).
@@ -162,67 +146,37 @@ def maintain_dark_hole(
         TRUE (drifted) dark-zone contrast at each frame. With
         ``return_trajectory=True``, ``(command, contrast_history,
         trajectory)`` where ``trajectory`` has shape ``(n_steps, n_total)``
-        and ``trajectory[0]`` is the operating point ``command0``.
+        and ``trajectory[0]`` is ``command0``.
 
     Raises:
-        TypeError: If ``drift_stage`` is not a ``PhaseScreen``.
-        ValueError: If ``regularization`` is not positive, the dark zone is
-            empty, ``estimator`` is unknown, or an estimated loop is missing
-            ``probes``.
+        TypeError: If ``model``, ``controller`` or ``estimator`` is not a
+            ``DarkZoneModel``, ``AbstractController`` or ``AbstractEstimator``,
+            or ``drift_stage`` is not a ``PhaseScreen``.
     """
-    require_float64(
-        "maintain_dark_hole",
-        path,
-        input_field,
-        model_field,
-        probes,
-        command0,
-        controller,
-        gain,
-        regularization,
-    )
-    if not isinstance(path.stages[drift_stage].op, PhaseScreen):
+    require_float64("maintain_dark_hole", model, controller, estimator, command0)
+    if not isinstance(model, DarkZoneModel):
+        raise TypeError(
+            "model must be a DarkZoneModel such as DarkZoneModel.build(path, "
+            f"dm_indices, mask, jacobian_field=field), got {model!r}"
+        )
+    if not isinstance(controller, AbstractController):
+        raise TypeError(
+            "controller must be an AbstractController such as "
+            f"EFCController.build(model, ...), got {controller!r}"
+        )
+    if not isinstance(estimator, AbstractEstimator):
+        raise TypeError(
+            "estimator must be an AbstractEstimator such as "
+            f"OracleEstimator(input_field), got {estimator!r}"
+        )
+    if not isinstance(model.path.stages[drift_stage].op, PhaseScreen):
         raise TypeError(
             f"drift_stage {drift_stage} is not a PhaseScreen; got "
-            f"{type(path.stages[drift_stage].op).__name__}"
+            f"{type(model.path.stages[drift_stage].op).__name__}"
         )
-    check_estimator(estimator, probes)
-    estimated = estimator in ("pairwise", "kalman")
-    indices = as_indices(dm_indices)
-    jacobian_field = (
-        model_field if (estimated and model_field is not None) else input_field
-    )
     eps_of = _coefficients_of(drift)
-
-    dz_model = DarkZoneModel.build(
-        path,
-        indices,
-        dark_zone_mask,
-        jacobian_field=jacobian_field,
-        operating_point=(command0 if linearize_at_command0 else None),
-    )
-    if command0 is None:
-        command0 = jnp.zeros(dz_model.n_total)
-    else:
-        command0 = as_float_leaf(command0)
-    if controller is None:
-        controller = EFCController.build(
-            dz_model, gain=gain, regularization=regularization
-        )
-
-    sensor = make_estimator(
-        estimator,
-        dz_model,
-        input_field=input_field,
-        model_field=model_field,
-        probes=probes,
-        probe_dm=probe_dm,
-        detector=detector,
-        regularization=regularization,
-        process_noise=process_noise,
-        measurement_noise=measurement_noise,
-    )
-
+    input_field = estimator.input_field
+    command0 = model.operating_point if command0 is None else as_float_leaf(command0)
     keys = None if key is None else jax.random.split(key, n_steps)
 
     def drifted(model_view, time_d):
@@ -236,7 +190,7 @@ def maintain_dark_hole(
 
     def step(state, i):
         command, sensor, law = state
-        dz_true = drifted(dz_model, start_time_d + i * dt_s * s2d)
+        dz_true = drifted(model, start_time_d + i * dt_s * s2d)
         contrast = dz_true.contrast(dz_true.focal_of(command, input_field))
         sensor, e_hat = sensor.estimate(
             dz_true, command, key=None if keys is None else keys[i]
@@ -246,7 +200,7 @@ def maintain_dark_hole(
         return (command + delta, sensor, law), (contrast, command)
 
     (command, _, _), (history, trajectory) = _closed_loop(
-        step, (command0, sensor, controller), n_steps, True
+        step, (command0, estimator, controller), n_steps, True
     )
     if return_trajectory:
         return command, history, trajectory
@@ -265,17 +219,14 @@ def _coefficients_of(drift):
 
 
 def maintained_residual_field(
-    path,
-    input_field,
-    dm_indices,
-    dark_zone_mask,
+    model,
+    controller,
+    estimator,
     *,
     drift,
     drift_stage,
     n_steps,
     dt_s,
-    gain,
-    regularization,
     epoch,
     epoch_d=0.0,
     **maintain_kwargs,
@@ -303,18 +254,17 @@ def maintained_residual_field(
     the linearized export cannot represent.
 
     Args:
-        path: The ``OpticalPath`` containing drift screen and mirrors.
-        input_field: The true entrance field.
-        dm_indices: DM stage index or tuple of indices.
-        dark_zone_mask: Boolean focal-plane dark-zone mask.
+        model: The ``DarkZoneModel`` of the loop, linearized at the settled
+            ``command0``; its path contains drift screen and mirrors.
+        controller: An ``AbstractController`` built on that model (a
+            zero-gain one is the open-loop reference field).
+        estimator: An ``AbstractEstimator`` carrying the true ``input_field``.
         drift: A ``TabulatedSpeckleField`` (its ``coefficients``, read at
             ``elapsed_s(time_d)``) or ``callable(time_d) -> coefficients`` for
             the drift screen.
         drift_stage: Stage index of the drift-carrying ``PhaseScreen``.
         n_steps: Number of maintenance frames.
         dt_s: Seconds per frame.
-        gain: Loop gain (0 = the open-loop reference field).
-        regularization: Tikhonov term of the default EFC controller.
         epoch: Day zero of the field's clock, an ``Epoch``. Pass the scene
             epoch that ``epoch_d`` was measured from. In the float32 lane,
             use the event epoch.
@@ -322,45 +272,35 @@ def maintained_residual_field(
             renderer passes days on ``epoch`` obtained from the event with
             ``Exposure.on_epoch``.
         **maintain_kwargs: Forwarded to :func:`maintain_dark_hole`
-            (``command0``, ``estimator``, ``probes``, ``detector``, ...).
+            (``command0``, ``key``).
 
     Returns:
         ``(field, contrast_history)``: the ``TabulatedSpeckleField`` and the
         maintenance loop's true dark-zone contrast per frame.
     """
     _command, history, trajectory = maintain_dark_hole(
-        path,
-        input_field,
-        dm_indices,
-        dark_zone_mask,
+        model,
+        controller,
+        estimator,
         drift=drift,
         drift_stage=drift_stage,
         n_steps=n_steps,
         dt_s=dt_s,
-        gain=gain,
-        regularization=regularization,
         return_trajectory=True,
         start_time_d=epoch_d,
         **maintain_kwargs,
     )
-    indices = as_indices(dm_indices)
+    input_field = estimator.input_field
     command0 = trajectory[0]
-    dz_model = DarkZoneModel.build(
-        path,
-        indices,
-        dark_zone_mask,
-        jacobian_field=input_field,
-        operating_point=command0,
-    )
     eps_of = _coefficients_of(drift)
-    optic = dz_model.path.stages[drift_stage].op
+    optic = model.path.stages[drift_stage].op
     n_drift = optic.command.size
     zero_drift = jnp.zeros(n_drift)
 
     def full_focal(drift_coeffs, command):
         dz_true = eqx.tree_at(
             lambda model: model.path.stages[drift_stage].op,
-            dz_model,
+            model,
             optic.with_command(drift_coeffs),
         )
         return dz_true.focal_of(command, input_field)
@@ -381,7 +321,7 @@ def maintained_residual_field(
     # The entrance field is in hand, so the photometric reference is derived
     # here rather than asked of the caller: realized maps are per-pixel flux
     # fractions of the pre-coronagraph input energy.
-    output, _ = dz_model.path.propagate(input_field)
+    output, _ = model.path.propagate(input_field)
     response = FocalResponse(
         e_nom,
         sensitivity,

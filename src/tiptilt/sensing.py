@@ -13,6 +13,7 @@ real system cannot take.
 import equinox as eqx
 import jax
 import jax.numpy as jnp
+from equinox import AbstractVar
 from hwoutils.leaves import as_complex_leaf, as_float_leaf, as_leaf
 from hwoutils.precision import require_float64
 from jaxtyping import Array
@@ -409,7 +410,17 @@ class AbstractEstimator(eqx.Module):
     themselves unchanged; recursive ones (Kalman) advance their carried
     state. The estimated drivers unroll in Python, so estimators may hold
     plain-Python bookkeeping.
+
+    Every estimator names the TRUE entrance field it measures, ``input_field``;
+    the loop drivers read the same field to score the loop, so the truth is
+    stated once, on the sensor.
+
+    Attributes:
+        input_field: The true entrance field the sensor measures and the
+            driver scores.
     """
+
+    input_field: AbstractVar[eqx.Module]
 
     def estimate(self, model, command, *, key=None):
         """One measurement of the dark-zone field at the given command."""
@@ -482,17 +493,15 @@ class KalmanEstimator(AbstractEstimator):
 
     Wraps :class:`KalmanFieldEstimator` on the seam. Each step predicts the
     field change from the applied command delta through the model Jacobian
-    (unweighted, kept from construction), measures ONE probe pair, and
-    updates the per-pixel filter. The carried state is the filter plus the
-    last command and the probe cycle position.
+    (unweighted), measures ONE probe pair, and updates the per-pixel filter.
+    The carried state is the filter plus the last command and the probe
+    cycle position.
 
     Attributes:
         filter: The per-pixel Kalman filter.
         probes: Probe command vectors, cycled one per step.
         step_index: Position in the probe cycle.
         last_command: The command the previous estimate was made at.
-        g_unweighted: The model's dark-zone Jacobian without its stack
-            weights, shape ``(n_stack, n_total)``.
         input_field: The true entrance field.
         model_field: The design entrance field.
         probe_dm: Stage index of the probe mirror.
@@ -503,7 +512,6 @@ class KalmanEstimator(AbstractEstimator):
     probes: tuple
     step_index: Array = eqx.field(converter=as_leaf)
     last_command: Array
-    g_unweighted: Array = eqx.field(converter=as_complex_leaf)
     input_field: eqx.Module
     model_field: eqx.Module
     probe_dm: int = eqx.field(static=True)
@@ -571,10 +579,6 @@ class KalmanEstimator(AbstractEstimator):
             probes=tuple(probes),
             step_index=0,
             last_command=jnp.zeros(model.n_total),
-            # The filter state is the UNWEIGHTED per-(wavelength, pixel) field,
-            # so predict with the unweighted field change; the sqrt-weighting
-            # enters only in the controller's residual.
-            g_unweighted=model.g_dz / model.stack_weights[:, jnp.newaxis],
             input_field=input_field,
             model_field=model_field,
             probe_dm=probe_dm,
@@ -584,7 +588,11 @@ class KalmanEstimator(AbstractEstimator):
     def estimate(self, model, command, *, key=None):
         """Predict through the command delta, update from one probe pair."""
         require_float64("KalmanEstimator.estimate", self, model, command)
-        field_change = self.g_unweighted @ (command - self.last_command)
+        # The filter state is the UNWEIGHTED per-(wavelength, pixel) field, so
+        # predict with the unweighted field change; the sqrt-weighting enters
+        # only in the controller's residual.
+        g_unweighted = model.g_dz / model.stack_weights[:, jnp.newaxis]
+        field_change = g_unweighted @ (command - self.last_command)
         probe = self.probes[int(self.step_index) % len(self.probes)]
         probe_field, diff = probe_measurement(
             model.set_commands(command),
@@ -605,96 +613,3 @@ class KalmanEstimator(AbstractEstimator):
             (new_filter, self.step_index + 1, command),
         )
         return new_self, new_filter.field
-
-
-def check_estimator(kind, probes):
-    """Refuse an unknown estimator name or an estimated kind without probes.
-
-    Cheap, so a loop driver can call it before building its dark-zone model.
-
-    Args:
-        kind: ``"oracle"``, ``"pairwise"`` or ``"kalman"``.
-        probes: Probe command vectors, or ``None``.
-
-    Raises:
-        ValueError: If ``kind`` is unknown or an estimated kind has no
-            ``probes``.
-    """
-    if kind not in ("oracle", "pairwise", "kalman"):
-        raise ValueError(
-            f"estimator must be 'oracle', 'pairwise', or 'kalman', got {kind!r}"
-        )
-    if kind != "oracle" and probes is None:
-        raise ValueError(f"estimator={kind!r} requires probes")
-
-
-def make_estimator(
-    kind,
-    dz_model,
-    *,
-    input_field,
-    model_field=None,
-    probes=None,
-    probe_dm=None,
-    detector=None,
-    regularization=0.0,
-    process_noise=1e-12,
-    measurement_noise=1e-16,
-):
-    """Build the estimator a loop driver names by string.
-
-    The optional keys default as follows: ``probe_dm`` to the first of the
-    model's mirrors, ``model_field`` to ``input_field`` and ``regularization``
-    to 0.0. The testbed's estimator entries pass a missing scenario key as
-    ``None`` or 0.0 and so inherit the same defaults; a missing ``probes`` for
-    an estimated kind raises ``ValueError``.
-
-    Args:
-        kind: ``"oracle"``, ``"pairwise"`` or ``"kalman"``.
-        dz_model: The loop's ``DarkZoneModel`` (sizes the Kalman filter and
-            names the default probe mirror).
-        input_field: The true entrance field.
-        model_field: The design entrance field for the probe model; defaults
-            to ``input_field``.
-        probes: Probe command vectors; required for ``"pairwise"`` and
-            ``"kalman"``.
-        probe_dm: Stage index of the probe mirror; defaults to the first of
-            the model's mirrors.
-        detector: Optional noise model ``callable(image, key) -> image``.
-        regularization: Tikhonov term of the pairwise solve.
-        process_noise: Kalman process-noise variance.
-        measurement_noise: Kalman measurement-noise variance.
-
-    Returns:
-        An ``OracleEstimator``, ``PairwiseEstimator`` or ``KalmanEstimator``.
-
-    Raises:
-        ValueError: If ``kind`` is unknown or an estimated kind has no
-            ``probes``.
-    """
-    check_estimator(kind, probes)
-    if kind == "oracle":
-        return OracleEstimator(input_field=input_field)
-    if probe_dm is None:
-        probe_dm = dz_model.indices[0]
-    if model_field is None:
-        model_field = input_field
-    if kind == "pairwise":
-        return PairwiseEstimator(
-            input_field=input_field,
-            model_field=model_field,
-            probes=tuple(probes),
-            probe_dm=probe_dm,
-            detector=detector,
-            regularization=regularization,
-        )
-    return KalmanEstimator.build(
-        dz_model,
-        input_field=input_field,
-        model_field=model_field,
-        probes=tuple(probes),
-        probe_dm=probe_dm,
-        detector=detector,
-        process_noise=process_noise,
-        measurement_noise=measurement_noise,
-    )

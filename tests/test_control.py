@@ -1,5 +1,6 @@
 """Tests for the single-DM electric-field-conjugation dark-hole loop."""
 
+import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -24,10 +25,12 @@ from tiptilt.control import (
     DarkZoneModel,
     EFCController,
     MatrixFreeEFCController,
+    PredictiveController,
     StrokeMinController,
     close_dark_hole,
 )
 from tiptilt.sensing import (
+    AbstractEstimator,
     KalmanEstimator,
     OracleEstimator,
     PairwiseEstimator,
@@ -52,6 +55,16 @@ def _fourier_dm(npix, amp_nm=5.0, freqs=None):
         modes.append(amp_nm * np.sin(arg))
     stack = jnp.asarray(np.stack(modes))
     return ModeBasis(B=stack, coeffs=jnp.zeros(stack.shape[0]))
+
+
+class _TwinOracle(AbstractEstimator):
+    """The oracle read under another type, so the driver takes its generic path."""
+
+    input_field: eqx.Module
+
+    def estimate(self, model, command, *, key=None):
+        data = model.focal_of(command, self.input_field)
+        return self, model.dark_zone_unweighted(data)
 
 
 def _dig(
@@ -121,16 +134,7 @@ def _dig(
                 probes=probes,
                 probe_dm=probe_dm,
             )
-    return close_dark_hole(
-        path,
-        field,
-        dm_indices,
-        mask,
-        n_steps=n_steps,
-        controller=controller,
-        estimator=sensor,
-        pixel_weights=pixel_weights,
-    )
+    return close_dark_hole(model, controller, sensor, n_steps=n_steps)
 
 
 def _setup(npix=16):
@@ -363,25 +367,10 @@ class TestMatrixFreeEFC:
             model, jacobian_field=field, gain=0.5, regularization=1e-7
         )
         _, jitted = close_dark_hole(
-            path,
-            field,
-            (0, 2),
-            mask,
-            n_steps=3,
-            controller=controller,
-            estimator=OracleEstimator(field),
+            model, controller, OracleEstimator(field), n_steps=3
         )
-        # A twin estimator object is not the loop's field, so the generic
-        # (unrolled) path runs; the history is the same loop.
-        _, unrolled = close_dark_hole(
-            path,
-            field,
-            (0, 2),
-            mask,
-            n_steps=3,
-            controller=controller,
-            estimator=OracleEstimator(jax.tree.map(lambda leaf: leaf, field)),
-        )
+
+        _, unrolled = close_dark_hole(model, controller, _TwinOracle(field), n_steps=3)
         np.testing.assert_allclose(
             np.asarray(unrolled), np.asarray(jitted), rtol=1e-6
         )  # tol: algorithm, CG tolerance
@@ -427,6 +416,80 @@ class TestCloseDarkHole:
 
         grad = jax.grad(final_contrast)(0.5)
         assert jnp.isfinite(grad)
+
+    def test_oracle_scan_carries_a_stateful_controller(self):
+        """The oracle scan advances the controller it carries.
+
+        A ``PredictiveController`` keeps the last estimate as state; the seams
+        driven by hand carry it, and the scan must give the same history. The
+        same law with ``alpha=0`` is the plain EFC history, which the carried
+        state must move away from.
+        """
+        path, field, mask = _setup()
+        model = DarkZoneModel.build(path, 0, mask, jacobian_field=field)
+
+        def law(alpha):
+            return PredictiveController.build(
+                model, gain=0.5, regularization=1e-6, alpha=alpha
+            )
+
+        def by_hand(controller):
+            command, history = jnp.zeros(model.n_total), []
+            for _ in range(6):
+                data = model.focal_of(command, field)
+                history.append(model.contrast(data))
+                controller, delta = controller.command_delta(
+                    model.dark_zone_unweighted(data)
+                )
+                command = command + delta
+            return command, jnp.stack(history)
+
+        sensor = OracleEstimator(field)
+        command, scan = close_dark_hole(model, law(1.0), sensor, n_steps=6)
+        hand_command, hand = by_hand(law(1.0))
+        np.testing.assert_allclose(np.asarray(scan), np.asarray(hand), rtol=1e-12)
+        np.testing.assert_allclose(np.asarray(command), np.asarray(hand_command))
+        _, plain = close_dark_hole(model, law(0.0), sensor, n_steps=6)
+        assert float(jnp.max(jnp.abs(scan[2:] / plain[2:] - 1.0))) > 0.1
+
+    def test_oracle_scan_matches_the_generic_loop_for_every_controller(self):
+        """The scan and the unrolled loop are one loop: a twin sensor of another
+        type takes the generic path and must give the same history."""
+        path, field, mask = _setup()
+        model = DarkZoneModel.build(path, 0, mask, jacobian_field=field)
+        controllers = (
+            EFCController.build(model, gain=0.5, regularization=1e-6),
+            PredictiveController.build(model, gain=0.5, regularization=1e-6),
+            StrokeMinController.build(model, target_contrast=1e-8),
+        )
+        for controller in controllers:
+            _, scan = close_dark_hole(
+                model, controller, OracleEstimator(field), n_steps=5
+            )
+            _, generic = close_dark_hole(
+                model, controller, _TwinOracle(field), n_steps=5
+            )
+            np.testing.assert_allclose(
+                np.asarray(scan), np.asarray(generic), rtol=1e-9
+            )  # tol: algorithm, one scan and one unrolled reduction order
+
+    def test_the_loop_scores_the_estimators_field(self):
+        """The truth is the estimator's ``input_field``: an estimator on the
+        unaberrated field reports that field's contrast, not the model's."""
+        path, field, mask = _setup()
+        model = DarkZoneModel.build(path, 0, mask, jacobian_field=field)
+        controller = EFCController.build(model, gain=0.5, regularization=1e-6)
+        clean = eqx.tree_at(
+            lambda f: f.data, field, jnp.abs(field.data).astype(field.data.dtype)
+        )
+        zero = jnp.zeros(model.n_total)
+        want = float(model.contrast(model.focal_of(zero, clean)))
+        other = float(model.contrast(model.focal_of(zero, field)))
+        _, history = close_dark_hole(
+            model, controller, OracleEstimator(clean), n_steps=1
+        )
+        assert want != pytest.approx(other, rel=0.1)
+        np.testing.assert_allclose(float(history[0]), want, rtol=1e-12)
 
 
 def _estimated_setup(npix=32, nfoc=64, pscale=0.25):
@@ -528,26 +591,27 @@ class TestEstimatedLoop:
         model = DarkZoneModel.build(path, 0, mask, jacobian_field=input_field)
         with pytest.raises(TypeError, match="AbstractEstimator"):
             close_dark_hole(
-                path,
-                input_field,
-                0,
-                mask,
+                model,
+                EFCController.build(model, gain=0.4, regularization=1e-6),
+                estimator,
                 n_steps=3,
-                controller=EFCController.build(model, gain=0.4, regularization=1e-6),
-                estimator=estimator,
             )
 
     def test_rejects_a_controller_that_is_not_a_seam_object(self):
         path, _dm, input_field, _model_field, mask = _estimated_setup()
+        model = DarkZoneModel.build(path, 0, mask, jacobian_field=input_field)
         with pytest.raises(TypeError, match="AbstractController"):
+            close_dark_hole(model, "efc", OracleEstimator(input_field), n_steps=3)
+
+    def test_rejects_a_model_that_is_not_a_dark_zone_model(self):
+        path, _dm, input_field, _model_field, mask = _estimated_setup()
+        model = DarkZoneModel.build(path, 0, mask, jacobian_field=input_field)
+        with pytest.raises(TypeError, match="DarkZoneModel"):
             close_dark_hole(
                 path,
-                input_field,
-                0,
-                mask,
+                EFCController.build(model, gain=0.4, regularization=1e-6),
+                OracleEstimator(input_field),
                 n_steps=3,
-                controller="efc",
-                estimator=OracleEstimator(input_field),
             )
 
 

@@ -121,16 +121,7 @@ def _close(p, estimator, *, matrix_free=False, detector=None, key=None):
             probes=p["probes"],
             probe_dm=p["dm_indices"],
         )
-    return close_dark_hole(
-        p["path"],
-        p["input_field"],
-        p["dm_indices"],
-        p["mask"],
-        n_steps=p["n_steps"],
-        controller=controller,
-        estimator=sensor,
-        key=key,
-    )
+    return close_dark_hole(model, controller, sensor, n_steps=p["n_steps"], key=key)
 
 
 def _residual_drift():
@@ -165,18 +156,21 @@ def _close_variants():
 
 def _maintained_residual():
     q = hold_against_drift(n_steps=4).params
-    field, history = maintained_residual_field(
+    model = DarkZoneModel.build(
         q["path"],
-        q["input_field"],
         q["dm_indices"],
         q["mask"],
+        jacobian_field=q["input_field"],
+        operating_point=q["command0"],
+    )
+    field, history = maintained_residual_field(
+        model,
+        EFCController.build(model, gain=q["gain"], regularization=q["regularization"]),
+        OracleEstimator(q["input_field"]),
         drift=_residual_drift(),
         drift_stage=q["drift_stage"],
         n_steps=4,
         dt_s=10.0,
-        gain=q["gain"],
-        regularization=q["regularization"],
-        command0=q["command0"],
         epoch=Epoch(),
         epoch_d=60000.5,
     )
