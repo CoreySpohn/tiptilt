@@ -99,7 +99,7 @@ def test_closed_loop_rejects_jitter(scenario):
 
 
 def test_pointing_scenario_through_testbed(scenario):
-    closed = run(scenario, "oracle-efc")  # gain None -> scenario gain
+    closed = run(scenario, "lowfs-integrator")  # gain None -> scenario gain
     open_loop = run(scenario, "open-loop")
     assert closed.metrics.final_contrast < 0.3 * open_loop.metrics.final_contrast
     assert closed.excess["residual_nm"].shape == (scenario.params["n_steps"], 3)

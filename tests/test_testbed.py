@@ -14,6 +14,7 @@ from tiptilt.testbed import (
     dual_science_common_mode,
     hold_against_drift,
     one_dm_vs_two_dm,
+    pointing_jitter,
     run,
     sweep,
     wfs_plus_science,
@@ -122,10 +123,99 @@ class TestSweep:
             assert np.isfinite(metrics.final_contrast)
             assert np.isfinite(metrics.convergence_rate)
 
+    def test_unsupported_pair_raises_by_default_and_skips_on_request(self):
+        scenarios = {"maintain": Scenario("maintain")}
+        with pytest.raises(ValueError, match=r"pairwise-efc.*maintain"):
+            sweep(scenarios, ["pairwise-efc"])
+        # skipped before any run, so the empty scenario is never touched
+        assert sweep(scenarios, ["pairwise-efc"], skip_unsupported=True) == {}
+
     def test_unknown_algorithm_raises(self):
         with pytest.raises(KeyError, match="algorithm"):
             run(Scenario("dig"), "does-not-exist")
         assert "oracle-efc" in ALGORITHMS
+
+
+_REGIME_BUILDERS = {
+    "dig": lambda: dig_from_cold(n_steps=2),
+    "maintain": lambda: hold_against_drift(n_steps=2),
+    "multichannel": lambda: wfs_plus_science(n_steps=2),
+    "pointing": lambda: pointing_jitter(n_steps=2),
+}
+
+
+@pytest.fixture(scope="module")
+def regime_scenarios():
+    with jax.enable_x64(True):
+        return {name: build() for name, build in _REGIME_BUILDERS.items()}
+
+
+@pytest.mark.float64_only(reason="wavefront control")
+class TestRegimeSupport:
+    """A run labelled with an algorithm either honors it or refuses."""
+
+    @pytest.mark.parametrize("regime", list(_REGIME_BUILDERS))
+    @pytest.mark.parametrize("algorithm", list(ALGORITHMS))
+    def test_every_pair_runs_or_refuses(self, regime_scenarios, regime, algorithm):
+        scenario = regime_scenarios[regime]
+        supported = regime in ALGORITHMS[algorithm].get("regimes", ("dig",))
+        if supported:
+            assert np.isfinite(run(scenario, algorithm).metrics.final_contrast)
+        else:
+            with pytest.raises(ValueError, match="not supported"):
+                run(scenario, algorithm)
+
+    def test_declared_support_matches_the_runners(self):
+        # The runners of these regimes read only the gain; any estimator or
+        # controller name beyond these would be reported under a false name.
+        honored = {
+            "maintain": {"oracle-efc", "open-loop"},
+            "multichannel": {"feedforward", "open-loop"},
+            "pointing": {"lowfs-integrator", "open-loop"},
+        }
+        for regime, names in honored.items():
+            declared = {
+                n
+                for n, spec in ALGORITHMS.items()
+                if regime in spec.get("regimes", ("dig",))
+            }
+            assert declared == names
+
+    def test_ignored_algorithm_on_maintain_raises(self, regime_scenarios):
+        with pytest.raises(ValueError, match=r"pairwise-efc.*maintain"):
+            run(regime_scenarios["maintain"], "pairwise-efc")
+
+    def test_registration_without_regimes_means_dig_only(self, regime_scenarios):
+        ALGORITHMS["custom"] = {
+            "estimator": ALGORITHMS["oracle-efc"]["estimator"],
+            "controller": "efc",
+            "gain": None,
+        }
+        try:
+            run(regime_scenarios["dig"], "custom")
+            with pytest.raises(ValueError, match="custom"):
+                run(regime_scenarios["maintain"], "custom")
+        finally:
+            del ALGORITHMS["custom"]
+
+    def test_dig_algorithms_give_different_histories(self, regime_scenarios):
+        scenario = regime_scenarios["dig"]
+        efc = run(scenario, "oracle-efc").history
+        stroke = run(scenario, "oracle-strokemin").history
+        assert not np.allclose(np.asarray(efc), np.asarray(stroke))
+
+    def test_sweep_skip_unsupported_drops_the_pair(self, regime_scenarios):
+        table = sweep(
+            {"maintain": regime_scenarios["maintain"]},
+            ["oracle-efc", "pairwise-efc"],
+            skip_unsupported=True,
+        )
+        assert set(table) == {("maintain", "oracle-efc")}
+        with pytest.raises(ValueError, match="pairwise-efc"):
+            sweep(
+                {"maintain": regime_scenarios["maintain"]},
+                ["oracle-efc", "pairwise-efc"],
+            )
 
 
 @pytest.mark.float64_only(reason="wavefront control")

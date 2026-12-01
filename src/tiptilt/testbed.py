@@ -66,7 +66,7 @@ DIAM_M = 0.02
 class Scenario:
     """One benchmark configuration (regime + optics + drive + budget)."""
 
-    regime: str  # "dig" | "maintain" | "multichannel"
+    regime: str  # "dig" | "maintain" | "multichannel" | "pointing"
     params: dict = dataclass_field(default_factory=dict)
     stroke_cap_nm: float | None = None
 
@@ -173,23 +173,71 @@ def _kalman(scenario, model):
     return build
 
 
+_DIG = ("dig",)
+_ALL = ("dig", "maintain", "multichannel", "pointing")
+
+# ``regimes`` names the regimes whose runner honors the entry's estimator and
+# controller; an entry without the key (a user registration) means ``("dig",)``.
+# The maintain, multichannel and pointing runners read only the gain, so the
+# entries they cannot honor are refused rather than run under another name.
 ALGORITHMS = {
-    "oracle-efc": {"estimator": _oracle, "controller": "efc", "gain": None},
-    "pairwise-efc": {"estimator": _pairwise, "controller": "efc", "gain": None},
-    "kalman-efc": {"estimator": _kalman, "controller": "efc", "gain": None},
+    "oracle-efc": {
+        "estimator": _oracle,
+        "controller": "efc",
+        "gain": None,
+        "regimes": ("dig", "maintain"),
+    },
+    "pairwise-efc": {
+        "estimator": _pairwise,
+        "controller": "efc",
+        "gain": None,
+        "regimes": _DIG,
+    },
+    "kalman-efc": {
+        "estimator": _kalman,
+        "controller": "efc",
+        "gain": None,
+        "regimes": _DIG,
+    },
     "oracle-strokemin": {
         "estimator": _oracle,
         "controller": "strokemin",
         "gain": None,
+        "regimes": _DIG,
     },
     "oracle-predictive": {
         "estimator": _oracle,
         "controller": "predictive",
         "gain": None,
+        "regimes": _DIG,
     },
-    "feedforward": {"estimator": None, "controller": None, "gain": None},
-    "open-loop": {"estimator": _oracle, "controller": "efc", "gain": 0.0},
+    "feedforward": {
+        "estimator": None,
+        "controller": None,
+        "gain": None,
+        "regimes": ("multichannel",),
+    },
+    "lowfs-integrator": {
+        "estimator": None,
+        "controller": None,
+        "gain": None,
+        "regimes": ("pointing",),
+    },
+    "open-loop": {
+        "estimator": _oracle,
+        "controller": "efc",
+        "gain": 0.0,
+        "regimes": _ALL,
+    },
 }
+
+
+def _supports(algorithm, regime):
+    return regime in ALGORITHMS[algorithm].get("regimes", _DIG)
+
+
+def _supported_names(regime):
+    return sorted(name for name in ALGORITHMS if _supports(name, regime))
 
 
 def _controller_for(kind, model, p, gain):
@@ -323,10 +371,16 @@ def run(scenario, algorithm):
 
     Args:
         scenario: A ``Scenario`` from a builder below.
-        algorithm: A name in ``ALGORITHMS``.
+        algorithm: A name in ``ALGORITHMS`` that supports the scenario's
+            regime.
 
     Returns:
         A ``RunResult``.
+
+    Raises:
+        KeyError: The algorithm is not registered.
+        ValueError: The regime is unknown, or its runner does not honor the
+            algorithm (see the ``regimes`` key of each entry).
     """
     if algorithm not in ALGORITHMS:
         raise KeyError(
@@ -341,25 +395,41 @@ def run(scenario, algorithm):
     }
     if scenario.regime not in dispatch:
         raise ValueError(f"unknown regime {scenario.regime!r}")
+    if not _supports(algorithm, scenario.regime):
+        raise ValueError(
+            f"algorithm {algorithm!r} is not supported on the "
+            f"{scenario.regime!r} regime, whose runner would ignore it; "
+            f"supported: {_supported_names(scenario.regime)}"
+        )
     require_float64("run", scenario.params["input_field"])
     return dispatch[scenario.regime](scenario, spec)
 
 
-def sweep(scenarios, algorithms):
+def sweep(scenarios, algorithms, *, skip_unsupported=False):
     """The cartesian product: metrics per (scenario, algorithm) pair.
 
     Args:
         scenarios: Dict of name -> ``Scenario``.
         algorithms: Iterable of algorithm names.
+        skip_unsupported: When False (default) a pair whose regime does not
+            support the algorithm raises ``ValueError``. When True the pair
+            is left out of the result.
 
     Returns:
         Dict mapping ``(scenario_name, algorithm)`` to ``Metrics``.
     """
-    return {
-        (scenario_name, algorithm): run(scenario, algorithm).metrics
-        for scenario_name, scenario in scenarios.items()
-        for algorithm in algorithms
-    }
+    algorithms = list(algorithms)
+    table = {}
+    for scenario_name, scenario in scenarios.items():
+        for algorithm in algorithms:
+            if (
+                skip_unsupported
+                and algorithm in ALGORITHMS
+                and not _supports(algorithm, scenario.regime)
+            ):
+                continue
+            table[(scenario_name, algorithm)] = run(scenario, algorithm).metrics
+    return table
 
 
 # ---------------------------------------------------------------------------
