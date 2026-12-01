@@ -72,7 +72,11 @@ the mode basis, and the residual interface.
 - **Benchmarking** (`testbed`): an algorithm registry, scenario builders
   (dig from cold, hold against drift, NCPA-limited, dual-channel), metrics,
   and `run`/`sweep` drivers. Custom laws plug in by implementing one method;
-  see `examples/custom_controller.py`.
+  see `examples/custom_controller.py`. A registration in `ALGORITHMS` may carry
+  a `regimes` tuple naming the regimes (`"dig"`, `"maintain"`, `"multichannel"`,
+  `"pointing"`) whose runner honors its estimator and controller. Without the
+  key it is dig only, and running it on another regime raises `ValueError`; a
+  value that is not a tuple of those names also raises `ValueError`.
 
 The mode-basis constructors it builds on (`zernike_basis`,
 `segment_ptt_basis`, `fourier_dm_basis`) live in `physicaloptix`.

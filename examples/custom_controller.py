@@ -62,10 +62,15 @@ def build_leaky(model, params, gain):
 
 def main():
     """Register the custom law and benchmark it on the actuator-grid mirror."""
+    # ``regimes`` lists the regimes whose runner honors this estimator and
+    # controller: a tuple drawn from "dig", "maintain", "multichannel" and
+    # "pointing". Leaving it out means ("dig",); running the entry on another
+    # regime then raises ValueError. The loop here runs on dig only.
     ALGORITHMS["leaky-efc"] = {
         "estimator": ALGORITHMS["oracle-efc"]["estimator"],
         "controller": build_leaky,
         "gain": None,
+        "regimes": ("dig",),
     }
     scenario = dig_from_cold(npix=24, actuator_dm=True)
     table = sweep(

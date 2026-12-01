@@ -2,7 +2,7 @@
 
 A benchmark harness is the cartesian product {algorithm} x {scenario} run on
 fixed seams and scored on a fixed metric set, so digging laws, maintenance
-filters, and estimators are compared apples-to-apples. Three regimes share
+filters, and estimators are compared apples-to-apples. Four regimes share
 the drivers built on the estimator/controller seams:
 
 - ``dig``: dark hole from cold (the seam loop; oracle-EFC is the reference).
@@ -10,13 +10,15 @@ the drivers built on the estimator/controller seams:
   (``maintain_dark_hole``).
 - ``multichannel``: forked-system co-runs with cross-channel feed-forward
   (``run_multichannel``), including the NCPA-aliasing stress case.
+- ``pointing``: a low-order loop holding the beam against line-of-sight
+  jitter (``run_pointing_loop``).
 
 Scenario builders return self-contained ``Scenario`` objects (path/system,
 fields, masks, drift, probes, stroke cap); ``ALGORITHMS`` maps a name to the
 estimator/controller construction; ``run`` dispatches by regime and returns
 histories plus ``Metrics``; ``sweep`` tabulates the product. Commands are
-CLIPPED to ``stroke_cap_nm`` when set, and saturation is flagged rather than
-silently exceeded.
+clipped to ``stroke_cap_nm`` on the dig regime only; the other regimes pass
+the cap to the metrics, which flag saturation without clipping.
 """
 
 from dataclasses import dataclass
