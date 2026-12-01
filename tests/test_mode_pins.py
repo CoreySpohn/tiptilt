@@ -13,13 +13,24 @@ change as well. The predictive reference comes from the seams driven by hand
 (the unrolled route that carries the controller state), never from the oracle
 ``lax.scan`` of that older driver, which dropped the controller state.
 
-Bounds: ``ulps(N_ULPS, peak)`` for the oracle, pairwise, predictive and
-stroke-minimization keys (direct linear algebra; a rerun on the Mac CPU build
-matches the references exactly). The Kalman keys amplify round-off, so they
-are held to ``KALMAN_RTOL``, the relative bound measured for the dig-from-cold
-Kalman history. These keys are new: their Linux-vs-macOS drift is unmeasured,
-so the bounds are borrowed from the families they resemble, and the first CI
-run on the Linux build is the measurement.
+Bounds: ``ulps(N_ULPS, peak)`` for the keys that are direct linear algebra
+(a rerun on the Mac CPU build matches the references exactly). The commands of
+the oracle, pairwise, predictive and stroke-minimization loops, the stroke-min
+history and the Kalman commands amplify the round-off of another XLA build (the
+Linux runner), so those keys are held to a relative-to-peak bound of four times
+the Linux-vs-macOS difference measured on the first CI run, as a fraction of the
+stored peak of each array:
+
+- broadband oracle command: 2.4e-14 of peak;
+- predictive command: 2.1e-14 of peak;
+- stroke-min command: 2.6e-11 of peak (the multiplier search is ill conditioned);
+- stroke-min history: 4.8e-12 of peak;
+- two-DM oracle command: 1.1e-12 of peak;
+- two-DM broadband pairwise command: 4.0e-14 of peak;
+- Kalman commands: 9.3e-7 of peak.
+
+Every other key keeps ``N_ULPS`` or ``KALMAN_RTOL``. The bounds stay far below the
+change a different gain or stroke penalty makes.
 
 Regenerate with ``TIPTILT_REGEN_GOLDEN=1``.
 """
@@ -60,6 +71,16 @@ from tiptilt.sensing import (
 GOLDEN = Path(__file__).parent / "data" / "mode_pins.npz"
 N_ULPS = 64  # tol: algorithm, the estimator pins' cross-platform allowance
 KALMAN_RTOL = 6e-7  # tol: algorithm, 4x the Linux-vs-macOS Kalman drift of the dig pin
+# tol: algorithm, 4x the Linux-vs-macOS drift of each key, relative to its stored peak
+COMMAND_RTOL = {
+    "broadband_oracle_command": 9.7e-14,
+    "predictive_command": 8.3e-14,
+    "strokemin_command": 1.1e-10,
+    "two_dm_oracle_command": 4.3e-12,
+    "two_dm_broadband_pairwise_command": 1.6e-13,
+    "two_dm_broadband_kalman_command": 3.7e-6,
+    "strokemin_history": 1.9e-11,
+}
 REGEN = "TIPTILT_REGEN_GOLDEN"
 STROKE_TARGET = 1e-8  # a target contrast the dig reaches, so the multiplier moves
 
@@ -186,6 +207,8 @@ def hand_loop(case):
 
 
 def _bound(key):
+    if key in COMMAND_RTOL:
+        return PeakRtol(COMMAND_RTOL[key])
     return PeakRtol(KALMAN_RTOL) if "kalman" in key else PeakUlps(N_ULPS)
 
 
@@ -204,7 +227,7 @@ def _histories():
 def test_mode_histories_match_stored_references():
     """Fails if a broadband, two-DM, weighted, predictive or stroke-min loop moves."""
     got = _histories()
-    stored_reference(GOLDEN, None, got, lambda key: _bound(key), REGEN)
+    stored_reference(GOLDEN, None, got, _bound, REGEN)
     stored = np.load(GOLDEN)
     for name in ("predictive", "strokemin", "weighted_kalman"):
         history = stored[f"{name}_history"]
