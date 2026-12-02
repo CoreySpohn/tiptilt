@@ -1,9 +1,9 @@
 # Unreleased sibling libraries, applied as uv overrides in the same resolve.
 # Each pins the sibling's release head; delete a pin once PyPI carries that version.
 hwoutils @ git+https://github.com/CoreySpohn/hwoutils@bae5693a1794bc789ad5b7c10d4a238b04e76060
-orbix @ git+https://github.com/CoreySpohn/orbix@03ba2ca920f901d79cb6845559d049482c8c5d7c
-optixstuff @ git+https://github.com/CoreySpohn/optixstuff@e710263d44484ef9c011f94f524ecfc109e84642
-yippy @ git+https://github.com/HabitableWorldsObservatory/yippy@2a4e6c42078b686cf0473e3649ea84df0c2d352b
-skyscapes @ git+https://github.com/CoreySpohn/skyscapes@54c7cb92209e982f5bd9124b52720ab826a7f11b
-physicaloptix @ git+https://github.com/CoreySpohn/physicaloptix@4051652167e072ab933d803b00472dc0e1c893a1
-coronagraphoto @ git+https://github.com/CoreySpohn/coronagraphoto@40bd3ac94ff4459faf3a62d31f7282f4a142e93f
+orbix @ git+https://github.com/CoreySpohn/orbix@ce4b8339ae442b561e7b9fed578322ce328f5a0c
+optixstuff @ git+https://github.com/CoreySpohn/optixstuff@19c36d5be3a055caf585601780fee55abecc2597
+yippy @ git+https://github.com/HabitableWorldsObservatory/yippy@6121e0447c42383d5022f5c59075235cbf2c2633
+skyscapes @ git+https://github.com/CoreySpohn/skyscapes@ecf1a7c78d6efedbac1755230ccf87daf7d716d6
+physicaloptix @ git+https://github.com/CoreySpohn/physicaloptix@4241120a316c934a47ab84c123ca9af632a96713
+coronagraphoto @ git+https://github.com/CoreySpohn/coronagraphoto@fcd15018489722fe0e4f9b519bcf1d0dc065c01b
