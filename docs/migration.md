@@ -86,7 +86,7 @@ except KeyError:
 
 ## One deformable-mirror class
 
-`ActuatorDM`, the Fourier-convolution mirror on an `ActuatorLattice`, is the only
+`ActuatorDM`, the actuator-lattice mirror whose surface is a sampled separable Gaussian, is the only
 deformable-mirror class. `DeformableMirror` (a device that wrapped a `PhaseScreen` on a dense
 influence stack), `HardwareDM` and the function `dm_influence_basis` are removed. The hardware
 model moved onto `ActuatorDM` as optional fields; the defaults are the ideal device, and a
@@ -106,7 +106,7 @@ command through an ideal `ActuatorDM` is unchanged.
 | `HardwareDM(basis, grid, ...)` | `ActuatorDM(lattice, grid, ...)` (first argument named `basis`) with the same hardware keywords |
 | `dm_influence_basis(grid, n_actuators=n)` returning `(basis, centers)` | `ActuatorLattice.build(grid, n_across=n, pitch=1.0 / n).influence_basis(grid)` returning a `ModeBasis` |
 
-Three behaviors differ from the dense mirror:
+Four behaviors differ from the dense mirror:
 
 - The lattice keeps every actuator of the square. The dense mirror dropped actuators whose
   centers fell more than `margin_actuators` pitches outside the aperture, so command vectors
@@ -117,6 +117,8 @@ Three behaviors differ from the dense mirror:
   beyond the grid edge contributes only the part of its influence inside the grid, and nothing
   reaches the opposite edge, so the surface is not periodic. The testbed actuator scenarios
   (`dig_from_cold(actuator_dm=True)`, `hardware_dm`) command 144 actuators.
+- `ActuatorLattice` fields `transfer`, `fx` and `fy` are replaced by `gx` and `gy`, the two
+  sampled Gaussian matrices, so code that constructs the class directly must change.
 - `ActuatorLattice.kind` is a read-only property, not a constructor field.
 
 The example is a sketch with undefined names, so it is not executed.
