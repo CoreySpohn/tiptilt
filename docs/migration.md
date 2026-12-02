@@ -84,6 +84,57 @@ except KeyError:
     ...
 ```
 
+## One deformable-mirror class
+
+`ActuatorDM`, the Fourier-convolution mirror on an `ActuatorLattice`, is the only
+deformable-mirror class. `DeformableMirror` (a device that wrapped a `PhaseScreen` on a dense
+influence stack), `HardwareDM` and the function `dm_influence_basis` are removed. The hardware
+model moved onto `ActuatorDM` as optional fields; the defaults are the ideal device, and a
+command through an ideal `ActuatorDM` is unchanged.
+
+| Before | After |
+| --- | --- |
+| `DeformableMirror.build(grid, n_actuators=n, ...)` | `ActuatorDM.build(grid, n_across=n, pitch=1.0 / n, ...)` |
+| `dm.screen` (the element placed in a `Stage`) | `dm` itself is the `PhaseScreen` |
+| `dm.screen.basis` (dense `ModeBasis`) | `dm.basis.influence_basis(grid)` |
+| `margin_actuators=` | none: the lattice is the full `n_across` by `n_across` square |
+| `coupling=`, `plane=` | unchanged |
+| `stroke_limit_nm=`, `dac_step_nm=`, `actuator_gains=`, `actuator_offsets_nm=` | unchanged, fields of `ActuatorDM` |
+| `dm.n_active` | `dm.command.size` (`n_across * n_across`) |
+| `dm.centers` | `dm.centers` (all lattice actuators, row-major `(y, x)`) |
+| `dm.clip(command)` | `dm.clip(command)` |
+| `HardwareDM(basis, grid, ...)` | `ActuatorDM(lattice, grid, ...)` with the same hardware keywords |
+| `dm_influence_basis(grid, n_actuators=n)` returning `(basis, centers)` | `ActuatorLattice.build(grid, n_across=n, pitch=1.0 / n).influence_basis(grid)` returning a `ModeBasis` |
+
+Three behaviors differ from the dense mirror:
+
+- The lattice keeps every actuator of the square. The dense mirror dropped actuators whose
+  centers fell more than `margin_actuators` pitches outside the aperture, so command vectors
+  are longer and the actuator indices (a dead or stuck actuator at a given index) refer to a
+  different actuator.
+- The surface is an FFT convolution on the periodic pupil grid: the tails of the outermost
+  actuators wrap to the opposite edge, and the Gaussian transfer is sampled analytically, so
+  a coarse pupil grid (a pitch near the pixel size) gives a slightly different influence
+  function than the sampled dense Gaussian. `influence_basis` samples the Gaussian directly and
+  agrees with the convolution where nothing wraps and the grid resolves the pitch.
+- `ActuatorLattice.kind` is a read-only property, not a constructor field.
+
+The example is a sketch with undefined names, so it is not executed.
+
+```python notest
+# before
+dm = DeformableMirror.build(grid, n_actuators=12, wavelength_nm=500.0, dac_step_nm=0.5)
+stage = Stage("dm", dm.screen)
+probes = probe_set(dm.screen.basis, amplitude_nm=2.0, n_probes=3)
+
+# after
+dm = ActuatorDM.build(
+    grid, n_across=12, pitch=1.0 / 12, wavelength_nm=500.0, dac_step_nm=0.5
+)
+stage = Stage("dm", dm)
+probes = probe_set(dm.basis.influence_basis(grid), amplitude_nm=2.0, n_probes=3)
+```
+
 ## Dependency floors
 
 tiptilt 3.0 requires `optixstuff>=8.0.0`, `hwoutils>=4.0.0` and `physicaloptix>=5.0.0`. The

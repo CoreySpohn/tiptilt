@@ -37,9 +37,6 @@ from tiptilt.control import (
 from tiptilt.dm import (
     ActuatorDM,
     ActuatorLattice,
-    DeformableMirror,
-    HardwareDM,
-    dm_influence_basis,
 )
 from tiptilt.hwo_sim import HwoSimSpeckleField, load_hwo_sim, segment_zernike_series
 from tiptilt.lowfs import lowfs_calibrate, run_pointing_loop
@@ -107,10 +104,8 @@ __all__ = [
     "ActuatorDM",
     "ActuatorLattice",
     "DarkZoneModel",
-    "DeformableMirror",
     "EFCController",
     "FeedForwardController",
-    "HardwareDM",
     "HwoSimSpeckleField",
     "KalmanEstimator",
     "KalmanFieldEstimator",
@@ -133,7 +128,6 @@ __all__ = [
     "correlated_drift_field",
     "creep_trajectory",
     "dig_from_cold",
-    "dm_influence_basis",
     "dual_science_common_mode",
     "estimate_field_pairwise",
     "frozen_flow_sequence",
