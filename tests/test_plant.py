@@ -122,6 +122,18 @@ def test_at_advances_only_the_plants_drift_screen():
     assert still.at(1.0) is still
 
 
+def test_with_drift_sets_the_drift_screen_and_leaves_the_plant():
+    """Fails if with_drift misses the drift screen or mutates the original."""
+    q, _, plant = _maintain_objects()
+    stage = q["drift_stage"]
+    coefficients = jnp.arange(1.0, plant.path.stages[stage].op.command.size + 1.0)
+    drifted = plant.with_drift(coefficients)
+    np.testing.assert_array_equal(
+        np.asarray(drifted.path.stages[stage].op.command), np.asarray(coefficients)
+    )
+    assert float(jnp.max(jnp.abs(plant.path.stages[stage].op.command))) == 0.0
+
+
 class _Spy(AbstractEstimator):
     """Logs the drift screens the model and the plant carry, then delegates."""
 

@@ -181,12 +181,23 @@ class Plant(eqx.Module):
         """
         if self.drift is None:
             return self
+        return self.with_drift(as_float_leaf(_coefficients_of(self.drift)(time_d)))
+
+    def with_drift(self, coefficients):
+        """The plant with the drift screen set to ``coefficients``.
+
+        Args:
+            coefficients: Drift mode coefficients, the shape of the drift
+                screen's command.
+
+        Returns:
+            A plant whose drift screen carries ``coefficients``.
+        """
         optic = self.path.stages[self.drift_stage].op
-        eps = as_float_leaf(_coefficients_of(self.drift)(time_d))
         return eqx.tree_at(
             lambda plant: plant.path.stages[self.drift_stage].op,
             self,
-            optic.with_command(eps),
+            optic.with_command(coefficients),
         )
 
     def _focal(self, command):

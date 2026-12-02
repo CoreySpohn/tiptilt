@@ -263,12 +263,7 @@ def maintained_residual_field(
     zero_drift = jnp.zeros(n_drift)
 
     def full_focal(drift_coeffs, command):
-        drifted = eqx.tree_at(
-            lambda p: p.path.stages[plant.drift_stage].op,
-            plant,
-            optic.with_command(drift_coeffs),
-        )
-        return drifted.field(command)
+        return plant.with_drift(drift_coeffs).field(command)
 
     e_nom = full_focal(zero_drift, command0)
     g_drift = jax.jacfwd(full_focal, argnums=0)(zero_drift, command0)
