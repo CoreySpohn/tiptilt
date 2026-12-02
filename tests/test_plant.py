@@ -10,6 +10,7 @@ from physicaloptix import Field
 from tiptilt import Plant, testbed
 from tiptilt.control import DarkZoneModel, EFCController, close_dark_hole
 from tiptilt.maintenance import maintain_dark_hole, maintained_residual_field
+from tiptilt.plant import _coefficients_of
 from tiptilt.sensing import (
     AbstractEstimator,
     KalmanEstimator,
@@ -213,6 +214,41 @@ def test_a_drift_law_needs_its_stage():
         Plant.build(q["path"], q["input_field"], 1, drift=q["drift"])
     with pytest.raises(TypeError, match="PhaseScreen"):
         Plant.build(q["path"], q["input_field"], 1, drift=q["drift"], drift_stage=2)
+
+
+def test_a_plain_drift_callable_comes_back_unchanged():
+    """Fails if ``_coefficients_of`` wraps a callable that has no ``coefficients``.
+
+    The maintained-residual driver tells a drift field from a plain callable by
+    identity (``eps_of is drift``) and runs the callable on the host, one float
+    at a time, because it need not trace. Truth: a plain function and a callable
+    object are returned as the very same object, and an object with a
+    ``coefficients`` method is wrapped in a new callable that reads the method
+    at the object's own clock. Exact.
+    """
+
+    def law(time_d):
+        return jnp.zeros(2) + time_d
+
+    class Callable:
+        def __call__(self, time_d):
+            return jnp.zeros(2)
+
+    instance = Callable()
+
+    class DriftField:
+        def elapsed_s(self, time_d):
+            return 86400.0 * time_d
+
+        def coefficients(self, *, elapsed_s):
+            return jnp.asarray([elapsed_s, 2.0 * elapsed_s])
+
+    field = DriftField()
+    assert _coefficients_of(law) is law
+    assert _coefficients_of(instance) is instance
+    wrapped = _coefficients_of(field)
+    assert wrapped is not field
+    np.testing.assert_array_equal(wrapped(1.0), [86400.0, 172800.0])
 
 
 def test_embed_command_places_a_mirror_and_refuses_a_stranger():
