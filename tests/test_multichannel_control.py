@@ -1,5 +1,6 @@
 """Tests for cross-channel (sense-one, correct-another) wavefront control."""
 
+import equinox as eqx
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -14,6 +15,7 @@ from physicaloptix import (
     OpticalSystem,
     PhaseScreen,
     PlaneKind,
+    SampledOptic,
     Stage,
     linearize_shared,
 )
@@ -111,6 +113,65 @@ class TestSharedDmCommand:
         np.testing.assert_allclose(
             np.asarray(command), -np.asarray(eps_true), rtol=1e-8
         )
+
+
+def _run_kwargs(masks, **overrides):
+    kwargs = dict(
+        shared_dm_stage="shared_dm",
+        drift_stage="drift",
+        sense=("wfs",),
+        masks=masks,
+        wavelength_nm=WL,
+        drift_table=jnp.zeros((2, 4)),
+        n_steps=2,
+        gain=1.0,
+        regularization=1e-10,
+    )
+    kwargs.update(overrides)
+    return kwargs
+
+
+def _with_stop(system):
+    """The system with a plain (non-commandable) stop ahead of the trunk screens."""
+    grid = PixelGrid.pupil(NPIX)
+    stop = SampledOptic(jnp.ones((NPIX, NPIX)), grid, PlaneKind.PUPIL)
+    trunk = OpticalPath(stages=(Stage("stop", stop), *system.trunk.stages))
+    return eqx.tree_at(lambda s: s.trunk, system, trunk)
+
+
+class TestStageLookupErrors:
+    """A missing name is a ValueError and a wrong stage kind a TypeError."""
+
+    def test_unknown_trunk_stage_raises_value_error(self):
+        system, field, masks = _system()
+        with pytest.raises(ValueError, match="nope"):
+            run_multichannel(system, field, **_run_kwargs(masks, drift_stage="nope"))
+        with pytest.raises(ValueError, match="nope"):
+            run_multichannel(
+                system, field, **_run_kwargs(masks, shared_dm_stage="nope")
+            )
+
+    def test_unknown_local_branch_or_stage_raises_value_error(self):
+        system, field, masks = _system()
+        table = jnp.zeros((2, 2))
+        with pytest.raises(ValueError, match="nope"):
+            run_multichannel(
+                system,
+                field,
+                **_run_kwargs(masks, local_drift={"wfs": ("nope", table)}),
+            )
+        with pytest.raises(ValueError, match="nope"):
+            run_multichannel(
+                system,
+                field,
+                **_run_kwargs(masks, local_drift={"nope": ("wfs_ncpa", table)}),
+            )
+
+    def test_non_phase_screen_stage_raises_type_error(self):
+        system, field, masks = _system()
+        system = _with_stop(system)
+        with pytest.raises(TypeError, match="PhaseScreen"):
+            run_multichannel(system, field, **_run_kwargs(masks, drift_stage="stop"))
 
 
 class TestRunMultichannel:

@@ -5,6 +5,7 @@ import jax.numpy as jnp
 import jax.random as jr
 import pytest
 from optixstuff import Detector
+from physicaloptix import OpticalPath, PlaneKind, SampledOptic, Stage
 
 from tiptilt.lowfs import lowfs_calibrate, run_pointing_loop
 from tiptilt.maintenance import make_detector
@@ -133,6 +134,37 @@ def test_detector_noise_loop_still_suppresses(scenario):
     open_rms = jnp.sqrt(jnp.mean(p["drift_table"][-2:] ** 2))
     noisy_rms = jnp.sqrt(jnp.mean(result["residual_nm"][-2:] ** 2))
     assert noisy_rms < 0.5 * open_rms
+
+
+def _with_stop(system):
+    """The system with a plain (non-commandable) stop ahead of the trunk screens."""
+    grid = system.split.grid
+    stop = SampledOptic(jnp.ones(grid.shape), grid, PlaneKind.PUPIL)
+    trunk = OpticalPath(stages=(Stage("stop", stop), *system.trunk.stages))
+    return eqx.tree_at(lambda s: s.trunk, system, trunk)
+
+
+def test_stage_lookup_error_types(scenario):
+    """A missing name is a KeyError and a wrong stage kind is a TypeError."""
+    p = scenario.params
+    stopped = _with_stop(p["system"])
+    with pytest.raises(TypeError, match="PhaseScreen"):
+        lowfs_calibrate(stopped, p["input_field"], arm="lowfs", stage="stop")
+    loop = dict(
+        corrector_stage=p["corrector_stage"],
+        drift_stage=p["drift_stage"],
+        sense=p["sense"],
+        science=p["science"],
+        mask=p["mask"],
+        drift_table=p["drift_table"],
+        n_steps=2,
+        gain=0.5,
+    )
+    for name in ("corrector_stage", "drift_stage", "sense", "science"):
+        with pytest.raises(KeyError, match="nope"):
+            run_pointing_loop(p["system"], p["input_field"], **{**loop, name: "nope"})
+    with pytest.raises(TypeError, match="PhaseScreen"):
+        run_pointing_loop(stopped, p["input_field"], **{**loop, "drift_stage": "stop"})
 
 
 def test_validation_errors(scenario):
