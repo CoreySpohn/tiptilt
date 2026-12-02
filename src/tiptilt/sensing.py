@@ -51,7 +51,8 @@ def probe_set(basis, *, amplitude_nm, n_probes=3, seed=0):
     if not isinstance(basis, ModeBasis) or basis.n_modes == 0:
         raise ValueError(
             "probe_set needs a dense mode stack; this basis stores none "
-            "(an ActuatorLattice) so build its probes from actuator commands"
+            "(an ActuatorLattice) so pass lattice.influence_basis(grid) or build its "
+            "probes from actuator commands"
         )
     modes = basis.B
     n_modes = basis.n_modes
