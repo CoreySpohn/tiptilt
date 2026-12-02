@@ -68,9 +68,9 @@ close_dark_hole(plant, model, controller, PairwiseEstimator(probes), n_steps=...
 `run_multichannel` now resolves its trunk stage, local-drift stage and local-drift branch
 names through `physicaloptix`, so an unknown name raises `KeyError`, where it used to raise
 `ValueError`. The arm and stage lookups of `lowfs_calibrate` and `run_pointing_loop` already
-raised `KeyError` and are unchanged.
+raised `KeyError` and are unchanged. The example is a sketch with the other arguments elided, so it is not executed.
 
-```python
+```python notest
 # before
 try:
     run_multichannel(system, ..., drift_stage="missing")
