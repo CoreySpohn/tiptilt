@@ -256,12 +256,10 @@ class TestRegimeSupport:
 class TestUserExtension:
     @pytest.mark.slow
     def test_actuator_dm_scenario_runs_in_actuator_space(self):
-        from tiptilt.dm import DeformableMirror  # noqa: F401 (the device path)
-
         scenario = dig_from_cold(npix=24, actuator_dm=True)
         result = run(scenario, "oracle-efc")
         # Actuator-space command vector; digs to the fitting-error floor.
-        assert result.command.shape[0] > 50  # many actuators, not 8 modes
+        assert result.command.shape[0] == 144  # 12 x 12 actuators, not 8 modes
         assert result.metrics.dig_factor < 0.1
 
     @pytest.mark.slow

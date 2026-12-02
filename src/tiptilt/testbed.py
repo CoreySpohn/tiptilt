@@ -500,9 +500,9 @@ def dig_from_cold(npix=16, n_steps=15, stroke_cap_nm=None, actuator_dm=False):
         npix: Pupil sampling.
         n_steps: Control iterations.
         stroke_cap_nm: Optional actuator range.
-        actuator_dm: Command a programmable actuator-grid
-            ``DeformableMirror`` (influence functions, actuator-space
-            commands) instead of the modal Fourier mirror.
+        actuator_dm: Command a programmable actuator-lattice ``ActuatorDM``
+            (influence functions, actuator-space commands) instead of the
+            modal Fourier mirror.
 
     Returns:
         A ``Scenario`` (regime ``dig``).
@@ -510,13 +510,14 @@ def dig_from_cold(npix=16, n_steps=15, stroke_cap_nm=None, actuator_dm=False):
     grid, xg, yg, aperture = _aperture(npix)
     focal = PixelGrid.focal(32, 0.5, Frame(WL, DIAM_M, "circumscribed"))
     if actuator_dm:
-        from tiptilt.dm import DeformableMirror
+        from tiptilt.dm import ActuatorDM
 
-        device = DeformableMirror.build(
-            grid, n_actuators=max(12, npix // 2), wavelength_nm=WL
+        n_across = max(12, npix // 2)
+        device = ActuatorDM.build(
+            grid, n_across=n_across, pitch=1.0 / n_across, wavelength_nm=WL
         )
-        dm = device.screen.basis
-        dm_stage = Stage("dm", device.screen)
+        dm = device.basis.influence_basis(grid)
+        dm_stage = Stage("dm", device)
     else:
         dm = _fourier_basis(npix, [(3, 1), (3, 0), (2, 1), (4, 1)])
         dm_stage = Stage("dm", PhaseScreen(dm, grid, wavelength_nm=WL))
@@ -913,7 +914,7 @@ def pointing_jitter(npix=16, n_steps=8, sensor_defocus_nm=25.0):
 def hardware_dm(npix=16, n_steps=12, dac_step_nm=None, n_dead=0, stuck_nm=None):
     """Dig against DM hardware honesty: DAC steps, dead and stuck actuators.
 
-    The dig-from-cold configuration on an actuator-grid ``DeformableMirror``
+    The dig-from-cold configuration on an actuator-lattice ``ActuatorDM``
     whose command passes through the hardware transfer. Quantization sets a
     contrast floor no controller can pass (the model Jacobian keeps the
     ideal slope via the straight-through convention; the images see the
@@ -933,14 +934,12 @@ def hardware_dm(npix=16, n_steps=12, dac_step_nm=None, n_dead=0, stuck_nm=None):
     Returns:
         A ``Scenario`` (regime ``dig``).
     """
-    from tiptilt.dm import DeformableMirror
+    from tiptilt.dm import ActuatorDM
 
     grid, xg, yg, aperture = _aperture(npix)
     focal = PixelGrid.focal(32, 0.5, Frame(WL, DIAM_M, "circumscribed"))
-    n_actuators = max(12, npix // 2)
-    n_active = DeformableMirror.build(
-        grid, n_actuators=n_actuators, wavelength_nm=WL
-    ).n_active
+    n_across = max(12, npix // 2)
+    n_active = n_across * n_across
 
     gains = None
     offsets = None
@@ -952,9 +951,10 @@ def hardware_dm(npix=16, n_steps=12, dac_step_nm=None, n_dead=0, stuck_nm=None):
         gains = (jnp.ones(n_active) if gains is None else gains).at[stuck].set(0.0)
         offsets = jnp.zeros(n_active).at[stuck].set(float(stuck_nm))
 
-    device = DeformableMirror.build(
+    device = ActuatorDM.build(
         grid,
-        n_actuators=n_actuators,
+        n_across=n_across,
+        pitch=1.0 / n_across,
         wavelength_nm=WL,
         dac_step_nm=dac_step_nm,
         actuator_gains=gains,
@@ -962,7 +962,7 @@ def hardware_dm(npix=16, n_steps=12, dac_step_nm=None, n_dead=0, stuck_nm=None):
     )
     path = OpticalPath(
         stages=(
-            Stage("dm", device.screen),
+            Stage("dm", device),
             Stage("science", Fraunhofer(grid_in=grid, grid_out=focal)),
         )
     )
@@ -988,7 +988,9 @@ def hardware_dm(npix=16, n_steps=12, dac_step_nm=None, n_dead=0, stuck_nm=None):
             n_steps=n_steps,
             gain=0.6,
             regularization=1e-8,
-            probes=probe_set(device.screen.basis, amplitude_nm=2.0, n_probes=3),
+            probes=probe_set(
+                device.basis.influence_basis(grid), amplitude_nm=2.0, n_probes=3
+            ),
             target_contrast=0.05 * initial,
         ),
     )
