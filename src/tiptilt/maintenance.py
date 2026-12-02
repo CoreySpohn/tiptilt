@@ -33,7 +33,7 @@ from optixstuff.spectral import Quadrature
 
 from tiptilt._loop import _closed_loop
 from tiptilt.control import _check_loop_objects
-from tiptilt.plant import coefficients_of
+from tiptilt.plant import _coefficients_of
 from tiptilt.speckle import TabulatedSpeckleField
 
 
@@ -257,7 +257,7 @@ def maintained_residual_field(
     input_field = plant.input_field
     command0 = trajectory[0]
     drift = plant.drift
-    eps_of = coefficients_of(drift)
+    eps_of = _coefficients_of(drift)
     optic = plant.path.stages[plant.drift_stage].op
     n_drift = optic.command.size
     zero_drift = jnp.zeros(n_drift)
@@ -278,7 +278,7 @@ def maintained_residual_field(
     )
     times_s = dt_s * jnp.arange(n_steps)
     scene_days = epoch_d + times_s * s2d
-    if hasattr(drift, "coefficients"):
+    if eps_of is not drift:  # a drift field is wrapped, and traces
         drift_table = jax.vmap(eps_of)(scene_days)
     else:  # a plain callable need not trace
         drift_table = jnp.stack([jnp.asarray(eps_of(float(day))) for day in scene_days])

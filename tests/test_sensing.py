@@ -16,8 +16,8 @@ from physicaloptix import (
 )
 from physicaloptix.stats import dark_zone_mask
 
+from tiptilt import Plant
 from tiptilt.control import DarkZoneModel
-from tiptilt.plant import Plant
 from tiptilt.sensing import (
     KalmanFieldEstimator,
     estimate_field_pairwise,

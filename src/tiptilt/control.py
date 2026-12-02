@@ -33,7 +33,7 @@ from hwoutils.precision import like, require_float64
 from jaxtyping import Array
 
 from tiptilt._loop import _closed_loop
-from tiptilt.plant import Plant, apply_command, command_layout
+from tiptilt.plant import Plant, _apply_command, _command_layout
 from tiptilt.sensing import AbstractEstimator, OracleEstimator
 
 
@@ -91,7 +91,7 @@ class DarkZoneModel(eqx.Module):
 
     def set_commands(self, command):
         """The path with the stacked ``command`` split onto its mirrors."""
-        return apply_command(self.path, self.indices, self.split_points, command)
+        return _apply_command(self.path, self.indices, self.split_points, command)
 
     def focal_of(self, command, field):
         """The focal data for a command applied to a given entrance field."""
@@ -200,7 +200,7 @@ class DarkZoneModel(eqx.Module):
         require_float64(
             "DarkZoneModel.build", path, jacobian_field, operating_point, pixel_weights
         )
-        indices, split_points = command_layout(path, dm_indices)
+        indices, split_points = _command_layout(path, dm_indices)
         mask = jnp.asarray(dark_zone_mask)
         if not bool(jnp.any(mask)):
             raise ValueError("dark_zone_mask selects no pixels")

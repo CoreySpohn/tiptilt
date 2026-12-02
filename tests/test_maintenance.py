@@ -17,9 +17,9 @@ from physicaloptix import (
     Stage,
 )
 
+from tiptilt import Plant
 from tiptilt.control import DarkZoneModel, EFCController, close_dark_hole
 from tiptilt.maintenance import maintain_dark_hole, make_detector
-from tiptilt.plant import Plant
 from tiptilt.sensing import OracleEstimator, PairwiseEstimator, probe_set
 
 WL = 500.0

@@ -40,6 +40,7 @@ from hwoutils.testing import PeakRtol, PeakUlps, stored_reference
 from optixstuff import FocalResponse
 from optixstuff.grids import Frame, PixelGrid
 
+from tiptilt import Plant
 from tiptilt.control import (
     DarkZoneModel,
     EFCController,
@@ -47,7 +48,6 @@ from tiptilt.control import (
     close_dark_hole,
 )
 from tiptilt.maintenance import maintained_residual_field
-from tiptilt.plant import Plant
 from tiptilt.sensing import KalmanEstimator, OracleEstimator, PairwiseEstimator
 from tiptilt.speckle import TabulatedSpeckleField
 from tiptilt.testbed import (

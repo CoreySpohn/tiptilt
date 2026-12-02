@@ -7,10 +7,9 @@ import numpy as np
 import pytest
 from physicaloptix import Field
 
-from tiptilt import testbed
+from tiptilt import Plant, testbed
 from tiptilt.control import DarkZoneModel, EFCController, close_dark_hole
 from tiptilt.maintenance import maintain_dark_hole, maintained_residual_field
-from tiptilt.plant import Plant
 from tiptilt.sensing import (
     AbstractEstimator,
     KalmanEstimator,

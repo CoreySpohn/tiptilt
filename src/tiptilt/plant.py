@@ -17,12 +17,12 @@ from hwoutils.precision import require_float64
 from physicaloptix import PhaseScreen
 
 
-def as_indices(dm_indices):
+def _as_indices(dm_indices):
     """Normalize one stage index or a sequence of them to a tuple."""
     return (dm_indices,) if isinstance(dm_indices, int) else tuple(dm_indices)
 
 
-def command_layout(path, dm_indices):
+def _command_layout(path, dm_indices):
     """The stage indices and the split points of a stacked deformable-mirror command.
 
     Args:
@@ -37,7 +37,7 @@ def command_layout(path, dm_indices):
     Raises:
         TypeError: If a listed stage is not a ``PhaseScreen``.
     """
-    indices = as_indices(dm_indices)
+    indices = _as_indices(dm_indices)
     for i in indices:
         stage_op = path.stages[i].op
         if not isinstance(stage_op, PhaseScreen):
@@ -53,7 +53,7 @@ def command_layout(path, dm_indices):
     return indices, tuple(split_points)
 
 
-def apply_command(path, indices, split_points, command):
+def _apply_command(path, indices, split_points, command):
     """The path with the stacked ``command`` split onto its mirrors."""
     chunks = jnp.split(command, list(split_points))
     return eqx.tree_at(
@@ -66,7 +66,7 @@ def apply_command(path, indices, split_points, command):
     )
 
 
-def coefficients_of(drift):
+def _coefficients_of(drift):
     """A ``callable(time_d) -> coefficients`` for a drift field or callable.
 
     A field converts scene days on its own clock; the times here are host
@@ -153,7 +153,7 @@ class Plant(eqx.Module):
             ValueError: If only one of ``drift`` and ``drift_stage`` is given.
         """
         require_float64("Plant.build", path, input_field)
-        indices, split_points = command_layout(path, dm_indices)
+        indices, split_points = _command_layout(path, dm_indices)
         return cls(
             path=path,
             input_field=input_field,
@@ -182,7 +182,7 @@ class Plant(eqx.Module):
         if self.drift is None:
             return self
         optic = self.path.stages[self.drift_stage].op
-        eps = as_float_leaf(coefficients_of(self.drift)(time_d))
+        eps = as_float_leaf(_coefficients_of(self.drift)(time_d))
         return eqx.tree_at(
             lambda plant: plant.path.stages[self.drift_stage].op,
             self,
@@ -190,7 +190,7 @@ class Plant(eqx.Module):
         )
 
     def _focal(self, command):
-        path = apply_command(self.path, self.indices, self.split_points, command)
+        path = _apply_command(self.path, self.indices, self.split_points, command)
         out, _ = path.propagate(self.input_field)
         return out.data
 

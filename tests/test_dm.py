@@ -20,6 +20,7 @@ from physicaloptix import (
     linearize_shared,
 )
 
+from tiptilt import Plant
 from tiptilt.control import (
     DarkZoneModel,
     EFCController,
@@ -31,7 +32,6 @@ from tiptilt.dm import (
     DeformableMirror,
     dm_influence_basis,
 )
-from tiptilt.plant import Plant
 from tiptilt.sensing import OracleEstimator
 
 WL = 500.0

@@ -18,9 +18,9 @@ from physicaloptix import (
     Stage,
 )
 
+from tiptilt import Plant
 from tiptilt.control import DarkZoneModel, EFCController, close_dark_hole
 from tiptilt.maintenance import maintain_dark_hole, maintained_residual_field
-from tiptilt.plant import Plant
 from tiptilt.sensing import OracleEstimator
 
 EPOCH = Epoch()

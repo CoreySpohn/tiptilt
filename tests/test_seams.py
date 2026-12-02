@@ -18,6 +18,7 @@ from physicaloptix import (
     Stage,
 )
 
+from tiptilt import Plant
 from tiptilt.control import (
     DarkZoneModel,
     EFCController,
@@ -27,7 +28,6 @@ from tiptilt.control import (
 )
 from tiptilt.hwo_sim import HwoSimSpeckleField
 from tiptilt.multichannel import FeedForwardController
-from tiptilt.plant import Plant
 from tiptilt.sensing import KalmanEstimator, OracleEstimator
 from tiptilt.speckle import TabulatedSpeckleField
 

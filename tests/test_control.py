@@ -21,6 +21,7 @@ from physicaloptix import (
     fourier_dm_basis,
 )
 
+from tiptilt import Plant
 from tiptilt.control import (
     DarkZoneModel,
     EFCController,
@@ -29,7 +30,6 @@ from tiptilt.control import (
     StrokeMinController,
     close_dark_hole,
 )
-from tiptilt.plant import Plant
 from tiptilt.sensing import (
     AbstractEstimator,
     KalmanEstimator,

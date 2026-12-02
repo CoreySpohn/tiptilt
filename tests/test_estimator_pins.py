@@ -37,6 +37,7 @@ import numpy as np
 import pytest
 from hwoutils.testing import PeakRtol, PeakUlps, stored_reference
 
+from tiptilt import Plant
 from tiptilt.control import (
     DarkZoneModel,
     EFCController,
@@ -44,7 +45,6 @@ from tiptilt.control import (
     close_dark_hole,
 )
 from tiptilt.maintenance import maintain_dark_hole
-from tiptilt.plant import Plant
 from tiptilt.sensing import KalmanEstimator, OracleEstimator, PairwiseEstimator
 from tiptilt.testbed import ALGORITHMS, dig_from_cold, hold_against_drift, run
 
