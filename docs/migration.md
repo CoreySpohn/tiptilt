@@ -101,9 +101,9 @@ command through an ideal `ActuatorDM` is unchanged.
 | `coupling=`, `plane=` | unchanged |
 | `stroke_limit_nm=`, `dac_step_nm=`, `actuator_gains=`, `actuator_offsets_nm=` | unchanged, fields of `ActuatorDM` |
 | `dm.n_active` | `dm.command.size` (`n_across * n_across`) |
-| `dm.centers` | `dm.centers` (all lattice actuators, row-major `(y, x)`) |
+| `dm.centers`, or the `centers` returned by `dm_influence_basis` | `dm.centers` or `lattice.centers` (all lattice actuators, row-major `(y, x)`) |
 | `dm.clip(command)` | `dm.clip(command)` |
-| `HardwareDM(basis, grid, ...)` | `ActuatorDM(lattice, grid, ...)` with the same hardware keywords |
+| `HardwareDM(basis, grid, ...)` | `ActuatorDM(lattice, grid, ...)` (first argument named `basis`) with the same hardware keywords |
 | `dm_influence_basis(grid, n_actuators=n)` returning `(basis, centers)` | `ActuatorLattice.build(grid, n_across=n, pitch=1.0 / n).influence_basis(grid)` returning a `ModeBasis` |
 
 Three behaviors differ from the dense mirror:
@@ -112,11 +112,11 @@ Three behaviors differ from the dense mirror:
   centers fell more than `margin_actuators` pitches outside the aperture, so command vectors
   are longer and the actuator indices (a dead or stuck actuator at a given index) refer to a
   different actuator.
-- The surface is an FFT convolution on the periodic pupil grid: the tails of the outermost
-  actuators wrap to the opposite edge, and the Gaussian transfer is sampled analytically, so
-  a coarse pupil grid (a pitch near the pixel size) gives a slightly different influence
-  function than the sampled dense Gaussian. `influence_basis` samples the Gaussian directly and
-  agrees with the convolution where nothing wraps and the grid resolves the pitch.
+- The surface is evaluated from two sampled Gaussian matrices and equals the
+  `influence_basis` stack contracted with the command. It does not wrap: an actuator at or
+  beyond the grid edge contributes only the part of its influence inside the grid, and nothing
+  reaches the opposite edge, so the surface is not periodic. The testbed actuator scenarios
+  (`dig_from_cold(actuator_dm=True)`, `hardware_dm`) command 144 actuators.
 - `ActuatorLattice.kind` is a read-only property, not a constructor field.
 
 The example is a sketch with undefined names, so it is not executed.

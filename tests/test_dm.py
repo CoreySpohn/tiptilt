@@ -38,15 +38,14 @@ WL = 500.0
 
 class TestActuatorLattice:
     def test_matches_the_explicit_gaussian_sum(self):
-        """The FFT-evaluated surface IS the sum of Gaussian influence
-        functions: compare against the explicit per-actuator sum for a
-        periodic pupil, using the nearest periodic copy of each actuator.
-        Other copies are at least half a diameter away (below 1e-30 nm here).
-        Two length-n complex contractions and two radix-2 FFTs cost at most
-        eight real roundings per term or stage, on the unsigned surface norm.
+        """The surface IS the sum of Gaussian influence functions, with no
+        periodic images: compare against the explicit per-actuator sum for a
+        lattice that fills the grid and overhangs it (centers up to 0.05
+        beyond the edge). Two length-n contractions cost at most four real
+        roundings per term; allow twice that on the unsigned surface norm.
         """
         grid = PixelGrid.pupil(64)
-        n, pitch, coupling = 6, 0.08, 0.15
+        n, pitch, coupling = 12, 1.0 / 12, 0.15
         lattice = ActuatorLattice.build(
             grid, n_across=n, pitch=pitch, coupling=coupling, center=(0.01, -0.02)
         )
@@ -54,19 +53,70 @@ class TestActuatorLattice:
         surface = np.asarray(lattice.surface(command))
         xg, yg = map(np.asarray, grid.coordinates())
         centers = np.asarray(lattice.centers)
+        assert np.abs(centers).max() > 0.5 - 0.5 * pitch
         terms = []
         for weight, (cx, cy) in zip(np.asarray(command), centers, strict=True):
-            dx = xg.astype(np.float64) - cx
-            dy = yg.astype(np.float64) - cy
-            r2 = (dx - np.rint(dx)) ** 2 + (dy - np.rint(dy)) ** 2
+            r2 = (xg.astype(np.float64) - cx) ** 2 + (yg.astype(np.float64) - cy) ** 2
             terms.append(weight * np.exp(np.log(coupling) * r2 / pitch**2))
         explicit = np.sum(terms, axis=0)
         scale = np.linalg.norm(np.sum(np.abs(terms), axis=0))
-        n_ops = 8 * (2 * n + 2 * int(np.log2(surface.shape[0])) + 1)
+        n_ops = 8 * (n + 2)
         assert np.linalg.norm(surface - explicit) <= roundoff(
             scale, n_ops=n_ops, dtype=surface.dtype
         )
         assert lattice.n_modes == n * n
+
+    def test_edge_poke_does_not_wrap_to_the_opposite_edge(self):
+        """Fails on a periodic (FFT) evaluation. Poke the leftmost-column,
+        middle-row actuator of a lattice that fills the grid: the sampled
+        Gaussian is below 1e-30 at the right edge, while a periodic image
+        lands half a pitch beyond the right edge and reads about 0.6 of the
+        poke there.
+        """
+        grid = PixelGrid.pupil(64)
+        n = 12
+        pitch = 1.0 / n
+        lattice = ActuatorLattice.build(grid, n_across=n, pitch=pitch)
+        k = (n // 2) * n  # row n//2, column 0
+        surface = np.asarray(lattice.surface(jnp.zeros(n * n).at[k].set(1.0)))
+        xg, yg = map(np.asarray, grid.coordinates())
+        cx, cy = np.asarray(lattice.centers)[k]
+        sampled = np.exp(
+            np.log(lattice.coupling) * ((xg - cx) ** 2 + (yg - cy) ** 2) / pitch**2
+        )
+        assert cx < -0.4 and abs(cy) < pitch
+        right = surface[:, -4:]
+        assert np.abs(right).max() <= roundoff(1.0, n_ops=16, dtype=surface.dtype)
+        np.testing.assert_allclose(
+            right,
+            sampled[:, -4:],
+            atol=float(roundoff(1.0, n_ops=16, dtype=surface.dtype)),
+        )
+
+    def test_overhanging_actuator_contributes_only_its_in_grid_tail(self):
+        """A lattice wider than the grid: an actuator centered a full pitch
+        beyond the left edge reaches in as its Gaussian tail and nothing
+        appears at the right edge."""
+        grid = PixelGrid.pupil(32)
+        lattice = ActuatorLattice.build(grid, n_across=4, pitch=0.4, center=(0.0, 0.0))
+        centers = np.asarray(lattice.centers)
+        k = int(
+            np.argmin(
+                centers[:, 0] + 100.0 * np.abs(centers[:, 1] - centers[:, 1].min())
+            )
+        )
+        assert centers[k, 0] < -0.5
+        surface = np.asarray(lattice.surface(jnp.zeros(16).at[k].set(1.0)))
+        xg, yg = map(np.asarray, grid.coordinates())
+        sampled = np.exp(
+            np.log(lattice.coupling)
+            * ((xg - centers[k, 0]) ** 2 + (yg - centers[k, 1]) ** 2)
+            / 0.4**2
+        )
+        np.testing.assert_allclose(
+            surface, sampled, atol=float(roundoff(1.0, n_ops=16, dtype=surface.dtype))
+        )
+        assert np.abs(surface[:, -1]).max() < 1e-3
 
     def test_axis_order_is_row_major_y_x(self):
         """Poking the (row 0, column n-1) actuator moves the surface peak to
@@ -177,11 +227,6 @@ def _ideal_screen(device, command):
     return ActuatorDM(device.basis, device.grid, wavelength_nm=WL).with_command(
         jnp.asarray(command)
     )
-
-
-# tol: algorithm, the dense Gaussian stack and the FFT convolution differ only
-# by the periodic copies of the tails (about 1e-12 nm for this lattice).
-INFLUENCE_BASIS_ATOL = 1e-11
 
 
 class TestActuatorDMHardware:
@@ -326,18 +371,26 @@ class TestActuatorDMHardware:
 
 
 class TestInfluenceBasisMethod:
-    def test_dense_stack_matches_the_fft_surface(self):
-        grid = PixelGrid.pupil(64)
-        lattice = ActuatorLattice.build(grid, n_across=6, pitch=0.08)
+    @pytest.mark.parametrize("npix", [16, 64])
+    def test_dense_stack_matches_the_surface(self, npix):
+        """The stack contracted with a command is the surface, edges included
+        (a 12-across lattice fills the grid; at npix 16 the Gaussian is also
+        coarsely sampled). Four roundings per term on the unsigned norm.
+        """
+        grid = PixelGrid.pupil(npix)
+        n = 12
+        lattice = ActuatorLattice.build(grid, n_across=n, pitch=1.0 / n)
         basis = lattice.influence_basis(grid)
-        assert basis.B.shape == (36, 64, 64)
-        assert basis.coeffs.shape == (36,)
-        command = jnp.asarray(np.random.default_rng(1).normal(size=36))
-        dense = jnp.tensordot(command, basis.B, axes=1)
-        np.testing.assert_allclose(
-            np.asarray(dense),
-            np.asarray(lattice.surface(command)),
-            atol=INFLUENCE_BASIS_ATOL,
+        assert basis.B.shape == (n * n, npix, npix)
+        assert basis.coeffs.shape == (n * n,)
+        command = jnp.asarray(np.random.default_rng(1).normal(size=n * n))
+        dense = np.asarray(jnp.tensordot(command, basis.B, axes=1))
+        surface = np.asarray(lattice.surface(command))
+        scale = np.linalg.norm(
+            np.tensordot(np.abs(np.asarray(command)), np.asarray(basis.B), axes=1)
+        )
+        assert np.linalg.norm(dense - surface) <= roundoff(
+            scale, n_ops=8 * (n * n + 2), dtype=surface.dtype
         )
 
     def test_unit_poke_and_coupling_parameterization_are_exact(self):
@@ -382,3 +435,52 @@ class TestInfluenceBasisMethod:
         lattice = ActuatorLattice.build(PixelGrid.pupil(16), n_across=4, pitch=0.2)
         with pytest.raises(ValueError, match="does not match the lattice grid"):
             lattice.influence_basis(PixelGrid.pupil(32))
+
+    def test_rejects_a_grid_of_another_step(self):
+        grid = PixelGrid.pupil(16)
+        lattice = ActuatorLattice.build(grid, n_across=4, pitch=0.2)
+        other = PixelGrid.regular((16, 16), 2.0 / 16, "pupil_diameter")
+        assert other.shape == grid.shape
+        with pytest.raises(ValueError, match="step"):
+            lattice.influence_basis(other)
+
+
+class TestActuatorDMSeams:
+    def test_at_wavelength_keeps_the_hardware(self):
+        """Fails if the constructor parameter names differ from the fields
+        (``dataclasses.replace`` passes the field names)."""
+        gains = jnp.ones(64).at[1].set(0.0)
+        _grid, device, _field = _actuator_setup(
+            actuator_gains=gains, dac_step_nm=2.0, stroke_limit_nm=5.0
+        )
+        moved = device.at_wavelength(600.0)
+        assert isinstance(moved, ActuatorDM)
+        assert moved.dac_step_nm == 2.0 and moved.stroke_limit_nm == 5.0
+        np.testing.assert_array_equal(
+            np.asarray(moved.actuator_gains), np.asarray(gains)
+        )
+        command = jnp.linspace(-3.0, 3.0, 64)
+        np.testing.assert_array_equal(
+            np.asarray(moved.surface(command)), np.asarray(device.surface(command))
+        )
+
+    def test_surface_applies_the_hardware_response(self):
+        """Fails if ``surface`` skips quantization, gains or offsets."""
+        gains = jnp.ones(64).at[7].set(0.5)
+        offsets = jnp.zeros(64).at[9].set(4.0)
+        _grid, device, _field = _actuator_setup(
+            actuator_gains=gains, actuator_offsets_nm=offsets, dac_step_nm=2.0
+        )
+        command = jnp.linspace(-7.3, 7.3, 64)
+        np.testing.assert_array_equal(
+            np.asarray(device.surface(command)),
+            np.asarray(device.with_command(command).opd()),
+        )
+        ideal = device.basis.surface(command)
+        assert not np.allclose(np.asarray(device.surface(command)), np.asarray(ideal))
+
+    def test_non_finite_hardware_limits_are_refused(self):
+        with pytest.raises(ValueError, match="dac_step_nm"):
+            _actuator_setup(dac_step_nm=float("nan"))
+        with pytest.raises(ValueError, match="stroke_limit_nm"):
+            _actuator_setup(stroke_limit_nm=float("nan"))

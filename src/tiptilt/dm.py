@@ -1,21 +1,24 @@
-"""The programmable deformable mirror: an actuator grid with influence functions.
+"""The programmable deformable mirror: an actuator lattice with hardware.
 
 The modal bases (Fourier, Zernike, segment piston/tip/tilt) command abstract
 modes; a real deformable mirror is commanded per ACTUATOR. This module builds
-that device: a square actuator lattice across the pupil, one Gaussian
-influence function per actuator with the standard nearest-neighbor coupling
-parameterization (``f(r) = coupling^((r/pitch)^2)``, so the surface at the
-adjacent actuator is ``coupling`` of the poke -- the ~10-15 percent of
-electrostrictive and MEMS devices), peak-normalized so a unit coefficient is
-a 1 nm OPD poke at the actuator.
+that device in two parts.
 
-Because the result is an ordinary ``ModeBasis`` inside an ordinary
-``PhaseScreen``, EVERYTHING built on the control seams works on it unchanged
--- ``linearize``, ``close_dark_hole``, ``maintain_dark_hole``, the estimators,
-the testbed -- but the command vector is now in actuator space, the language
-published control algorithms speak. Actuator count sets the correctable field
-of view (a dark hole reaches ``n_actuators / 2`` lambda/D); per-actuator
-stroke limits live on the device (``clip``) and as the harness stroke cap.
+``ActuatorLattice`` is a square lattice of ``n_across * n_across`` actuators
+with one Gaussian influence function each, in the standard nearest-neighbor
+coupling parameterization (``f(r) = coupling^((r/pitch)^2)``, so the surface
+at the adjacent actuator is ``coupling`` of the poke, the ~10-15 percent of
+electrostrictive and MEMS devices), peak-normalized so a unit coefficient is
+a 1 nm OPD poke at the actuator. The surface is evaluated from two small
+sampled matrices, never from one map per actuator.
+
+``ActuatorDM`` is a ``PhaseScreen`` on that lattice, with optional hardware
+(DAC steps, per-actuator gains and offsets, a stroke limit). Because it is an
+ordinary ``PhaseScreen``, everything built on the control seams works on it
+unchanged (``linearize``, ``close_dark_hole``, ``maintain_dark_hole``, the
+estimators, the testbed), with the command vector in actuator space. The
+lattice size sets the correctable field of view (a dark hole reaches about
+``n_across / 2`` lambda/D).
 """
 
 import equinox as eqx
@@ -50,28 +53,27 @@ def _round_straight_through_jvp(primals, tangents):
 
 
 class ActuatorLattice(eqx.Module):
-    """An actuator-lattice OPD basis evaluated by Fourier convolution.
+    """An actuator-lattice OPD basis evaluated by two sampled matrices.
 
     The dense influence basis stores one ``(npix, npix)`` map per actuator,
     which stops being possible long before flight scale (two 96 x 96 lattices
-    on a 2048-pixel pupil are ~600 GB). A lattice of identical influence
-    functions is a convolution, so the surface is evaluated instead as
+    on a 2048-pixel pupil are ~600 GB). The influence function is separable,
+    ``coupling^((x^2 + y^2) / pitch^2) = g(x) g(y)``, so the surface of the
+    ``(n, n)`` command lattice ``C`` is evaluated as
 
-        surface = ifft2( G(f) * S(f) ),   S(f) = sum_a c_a exp(-2 pi i f . x_a)
+        surface = Gy @ C @ Gx.T,   Gx[j, a] = g(x_j - cx_a)
 
-    with ``G`` the analytic Fourier transform of the Gaussian influence
-    function and ``S`` a matrix Fourier transform of the ``(n, n)`` command
-    lattice onto the pupil grid's FFT frequencies (two ``(npix, n)``
-    matrices). Nothing per actuator is ever stored, the map is linear in the
-    command, and it differentiates like any other pytree leaf. The lattice is
-    square with a uniform pitch and every actuator is commandable; ``coeffs``
-    is the full ``(n * n,)`` command in row-major ``(y, x)`` order. Each unit
-    coefficient is a 1 nm OPD poke at its actuator. A lattice wider than the
-    array is allowed, and the periodic FFT then wraps the outside rows to the
-    opposite edge (the same behavior as any FFT-convolution mirror model);
-    whether those wrapped rows land inside the illuminated pupil is the
-    caller's geometry to check, since a controller would otherwise be handed
-    unphysical authority.
+    with ``Gx`` and ``Gy`` the Gaussian sampled at the pupil pixel
+    coordinates (two ``(npix, n)`` matrices). Nothing per actuator is ever
+    stored, the map is linear in the command, and it differentiates like any
+    other pytree leaf. The surface equals the :meth:`influence_basis` stack
+    contracted with the command, to floating-point tolerance. It does not
+    wrap: an actuator at or beyond the grid edge contributes only the part of
+    its influence inside the grid, and nothing appears on the opposite side.
+    The lattice is square with a uniform pitch and every actuator is
+    commandable; ``coeffs`` is the full ``(n * n,)`` command in row-major
+    ``(y, x)`` order. Each unit coefficient is a 1 nm OPD poke at its
+    actuator.
 
     PhaseScreen uses its coeffs, kind, grid_shape and opd map. Algorithms
     that need explicit influence functions take the sampled ModeBasis from
@@ -79,25 +81,24 @@ class ActuatorLattice(eqx.Module):
 
     Attributes:
         coeffs: The command, ``(n_across * n_across,)`` nm OPD pokes.
-        transfer: ``(npix, npix)`` complex frequency response of one poke,
-            including the half-pixel-offset grid phase and the FFT scale.
-        fx: ``(npix, n_across)`` complex MFT kernel along x.
-        fy: ``(npix, n_across)`` complex MFT kernel along y.
-        n_across: Actuators across the lattice.
-        npix: Pupil grid size the surface is evaluated on.
-        pitch: Actuator pitch in pupil-diameter units.
-        coupling: Nearest-neighbor influence fraction.
+        gx: ``(npix, n_across)`` influence samples along x.
+        gy: ``(npix, n_across)`` influence samples along y.
         centers: Actuator centers, ``(n_across * n_across, 2)`` in
             pupil-diameter units, row-major ``(y, x)`` order.
+        n_across: Actuators across the lattice.
+        npix: Pupil grid size the surface is evaluated on.
+        step: Pupil grid pixel step in pupil-diameter units.
+        pitch: Actuator pitch in pupil-diameter units.
+        coupling: Nearest-neighbor influence fraction.
     """
 
     coeffs: Array
-    transfer: Array
-    fx: Array
-    fy: Array
+    gx: Array
+    gy: Array
     centers: Array
     n_across: int = eqx.field(static=True)
     npix: int = eqx.field(static=True)
+    step: float = eqx.field(static=True)
     pitch: float = eqx.field(static=True)
     coupling: float = eqx.field(static=True)
 
@@ -119,16 +120,14 @@ class ActuatorLattice(eqx.Module):
             An ``ActuatorLattice`` with zero command.
 
         Raises:
-            ValueError: If ``coupling`` is not in (0, 1) or ``pitch`` is not
-                positive.
+            ValueError: If ``coupling`` is not in (0, 1), ``pitch`` is not
+                positive, or the grid is not axis aligned.
         """
         if not 0.0 < coupling < 1.0:
             raise ValueError(f"coupling must be in (0, 1), got {coupling}")
         if pitch <= 0.0:
             raise ValueError(f"pitch must be positive, got {pitch}")
         npix = grid.shape[0]
-        dx = grid.step
-        sigma = pitch / np.sqrt(-np.log(coupling))
         _, lattice_center_x = get_center((n_across, n_across))
         lattice = (np.arange(n_across) - lattice_center_x) * pitch
         cx = lattice + center[0]
@@ -136,26 +135,26 @@ class ActuatorLattice(eqx.Module):
         xc, yc = np.meshgrid(cx, cy)
         centers = np.stack([xc.ravel(), yc.ravel()], axis=1)
 
-        freq = np.fft.fftfreq(npix, d=dx)
-        # Gaussian exp(-r^2 / sigma^2) -> pi sigma^2 exp(-pi^2 sigma^2 f^2); the
-        # ramp evaluates the inverse FFT on the half-pixel-offset coordinates
-        # x_j = (j - npix/2 + 1/2) dx, and 1/dx^2 is the Riemann df^2 times the
-        # npix^2 that ifft2 divides out.
-        _, grid_center_x = get_center(grid.shape)
-        offset = -grid_center_x * dx
-        ramp = np.exp(2j * np.pi * freq * offset)
-        gauss_1d = np.sqrt(np.pi) * sigma * np.exp(-((np.pi * sigma * freq) ** 2))
-        transfer = np.outer(gauss_1d * ramp, gauss_1d * ramp) / dx**2
-        fx = np.exp(-2j * np.pi * np.outer(freq, cx))
-        fy = np.exp(-2j * np.pi * np.outer(freq, cy))
+        coords = grid.coordinates()
+        x_pix = np.asarray(coords.x)[0]
+        y_pix = np.asarray(coords.y)[:, 0]
+        if not (
+            np.array_equal(coords.x, np.broadcast_to(x_pix[None, :], grid.shape))
+            and np.array_equal(coords.y, np.broadcast_to(y_pix[:, None], grid.shape))
+        ):
+            raise ValueError("the lattice needs an axis-aligned pupil grid")
+        # f(r) = coupling^((r/pitch)^2): Gaussian with f(0)=1, f(pitch)=coupling.
+        log_coupling = np.log(coupling)
+        gx = np.exp(log_coupling * (x_pix[:, None] - cx[None, :]) ** 2 / pitch**2)
+        gy = np.exp(log_coupling * (y_pix[:, None] - cy[None, :]) ** 2 / pitch**2)
         return cls(
             coeffs=jnp.zeros(n_across * n_across),
-            transfer=jnp.asarray(transfer),
-            fx=jnp.asarray(fx),
-            fy=jnp.asarray(fy),
+            gx=as_float_leaf(gx),
+            gy=as_float_leaf(gy),
             centers=jnp.asarray(centers),
             n_across=int(n_across),
             npix=int(npix),
+            step=float(grid.step),
             pitch=float(pitch),
             coupling=float(coupling),
         )
@@ -181,19 +180,18 @@ class ActuatorLattice(eqx.Module):
 
     def surface(self, command):
         """The OPD map of an arbitrary command, ``(npix, npix)`` in nm."""
-        lattice = command.reshape(self.n_across, self.n_across)
-        spectrum = self.fy @ lattice.astype(self.fy.dtype) @ self.fx.T
-        return jnp.real(jnp.fft.ifft2(self.transfer * spectrum))
+        lattice = jnp.reshape(command, (self.n_across, self.n_across))
+        return self.gy @ lattice.astype(self.gy.dtype) @ self.gx.T
 
     def influence_basis(self, grid):
         """The explicit per-actuator influence maps, sampled directly on a grid.
 
         For work that needs one map per actuator (a dense Jacobian, probe
         amplitudes scaled by the sampled OPD). Each map is the Gaussian
-        ``coupling^((r/pitch)^2)`` about one lattice center, so the stack
-        agrees with :meth:`surface` except for the periodic wrap and the
-        grid-sampling of the analytic transfer. The stack costs
-        ``n_modes * npix**2`` values: use it only at modest scale.
+        ``coupling^((r/pitch)^2)`` about one lattice center, and the stack
+        contracted with a command equals :meth:`surface` to floating-point
+        tolerance. The stack costs ``n_modes * npix**2`` values: use it only
+        at modest scale.
 
         Args:
             grid: The pupil ``PixelGrid`` the lattice was built on.
@@ -203,20 +201,24 @@ class ActuatorLattice(eqx.Module):
             and zero coefficients, in the lattice command order.
 
         Raises:
-            ValueError: If ``grid`` is not the grid size the lattice was built on.
+            ValueError: If ``grid`` is not the grid the lattice was built on
+                (its size or its pixel step differs).
         """
         if grid.shape != self.grid_shape:
             raise ValueError(
                 f"grid {grid.shape} does not match the lattice grid {self.grid_shape}"
             )
-        xg, yg = map(np.asarray, grid.coordinates())
-        centers = np.asarray(self.centers)
-        # f(r) = coupling^((r/pitch)^2): Gaussian with f(0)=1, f(pitch)=coupling.
-        r2 = (xg[None, :, :] - centers[:, 0, None, None]) ** 2 + (
-            yg[None, :, :] - centers[:, 1, None, None]
-        ) ** 2
-        modes = np.exp(np.log(self.coupling) * r2 / self.pitch**2)
-        return ModeBasis(B=jnp.asarray(modes), coeffs=jnp.zeros(self.n_modes))
+        if float(grid.step) != self.step:
+            raise ValueError(
+                f"grid step {float(grid.step)} does not match the lattice grid "
+                f"step {self.step}"
+            )
+        n = self.n_across
+        gx = jnp.asarray(self.gx)
+        gy = jnp.asarray(self.gy)
+        # B[(a, b)] = outer(gy[:, a], gx[:, b]) in (y, x) row-major order.
+        modes = jnp.einsum("ja,ib->abji", gy, gx).reshape(n * n, self.npix, self.npix)
+        return ModeBasis(B=modes, coeffs=jnp.zeros(self.n_modes))
 
 
 def _optional_float_leaf(x):
@@ -232,9 +234,9 @@ def _optional_float(x):
 class ActuatorDM(PhaseScreen):
     """A deformable mirror on an :class:`ActuatorLattice`: flight-scale ready.
 
-    The inherited with_command sets the FFT-evaluated lattice command.
-    Command derivatives differentiate through the convolution. Use this
-    device when a dense influence-function stack would exceed memory.
+    The inherited with_command sets the lattice command. Command derivatives
+    differentiate through the separable surface evaluation. Use this device
+    when a dense influence-function stack would exceed memory.
 
     By default the mirror is ideal: the surface is the influence-function
     sum of the commanded strokes. The optional hardware fields make it realize
@@ -275,7 +277,7 @@ class ActuatorDM(PhaseScreen):
 
     def __init__(
         self,
-        lattice,
+        basis,
         grid,
         *,
         wavelength_nm,
@@ -288,7 +290,7 @@ class ActuatorDM(PhaseScreen):
         """Wrap a lattice as a phase stage with an optional hardware model.
 
         Args:
-            lattice: The ``ActuatorLattice`` (its ``coeffs`` are the command).
+            basis: The ``ActuatorLattice`` (its ``coeffs`` are the command).
             grid: The pupil ``PixelGrid`` the lattice was built on.
             wavelength_nm: Design wavelength of the phase screen.
             plane: The plane the mirror sits in (``INTERMEDIATE`` for an
@@ -299,7 +301,7 @@ class ActuatorDM(PhaseScreen):
             dac_step_nm: Optional DAC quantization step in nm.
             stroke_limit_nm: Optional per-actuator OPD limit in nm.
         """
-        super().__init__(lattice, grid, wavelength_nm=wavelength_nm, plane=plane)
+        super().__init__(basis, grid, wavelength_nm=wavelength_nm, plane=plane)
         self.actuator_gains = actuator_gains
         self.actuator_offsets_nm = actuator_offsets_nm
         self.dac_step_nm = dac_step_nm
@@ -343,9 +345,9 @@ class ActuatorDM(PhaseScreen):
 
     def __check_init__(self):
         """Validate the hardware fields against the lattice."""
-        if self.dac_step_nm is not None and self.dac_step_nm <= 0.0:
+        if self.dac_step_nm is not None and not self.dac_step_nm > 0.0:
             raise ValueError(f"dac_step_nm must be positive, got {self.dac_step_nm}")
-        if self.stroke_limit_nm is not None and self.stroke_limit_nm <= 0.0:
+        if self.stroke_limit_nm is not None and not self.stroke_limit_nm > 0.0:
             raise ValueError(
                 f"stroke_limit_nm must be positive, got {self.stroke_limit_nm}"
             )
