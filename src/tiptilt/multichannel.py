@@ -32,7 +32,7 @@ from hwoutils.precision import require_float64
 from jaxtyping import Array
 from physicaloptix import linearize_shared
 
-from tiptilt._loop import _closed_loop, _mask_stats, _phase_screen
+from tiptilt._loop import _closed_loop, _mask_stats, _require_stages
 from tiptilt.control import AbstractController
 
 
@@ -269,8 +269,10 @@ def run_multichannel(
         regularization,
         weights,
     )
-    _phase_screen(system.trunk, drift_stage, "drift")
-    _phase_screen(system.trunk, shared_dm_stage, "shared corrector")
+    _require_stages(
+        system,
+        screens=((drift_stage, "drift"), (shared_dm_stage, "shared corrector")),
+    )
 
     mcl = linearize_shared(
         system,
@@ -289,7 +291,7 @@ def run_multichannel(
 
     local = {}
     for name, (stage_name, table) in (local_drift or {}).items():
-        system.branch(name).path.stage(stage_name)  # KeyError if either is unknown
+        _require_stages(system, branch_stages=((name, stage_name),))
         local[name] = (stage_name, as_float_leaf(table))
     drift_table = as_float_leaf(drift_table)
 

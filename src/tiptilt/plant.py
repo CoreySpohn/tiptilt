@@ -56,13 +56,8 @@ def _command_layout(path, dm_indices):
 def _apply_command(path, indices, split_points, command):
     """The path with the stacked ``command`` split onto its mirrors."""
     chunks = jnp.split(command, list(split_points))
-    return eqx.tree_at(
-        lambda p: tuple(p.stages[i].op for i in indices),
-        path,
-        tuple(
-            path.stages[i].op.with_command(chunk)
-            for i, chunk in zip(indices, chunks, strict=True)
-        ),
+    return path.with_commands(
+        {path.stages[i].name: chunk for i, chunk in zip(indices, chunks, strict=True)}
     )
 
 

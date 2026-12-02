@@ -23,7 +23,7 @@ import jax.random as jr
 from hwoutils.leaves import as_float_leaf
 from hwoutils.precision import require_float64
 
-from tiptilt._loop import _closed_loop, _mask_stats, _phase_screen
+from tiptilt._loop import _closed_loop, _mask_stats, _require_stages, _stage_screen
 from tiptilt.sensing import zwfs_reconstruct
 
 
@@ -52,8 +52,8 @@ def lowfs_calibrate(system, input_field, *, arm, stage):
         TypeError: If the named stage is not a ``PhaseScreen``.
     """
     require_float64("lowfs_calibrate", system, input_field)
-    system.branch(arm)
-    base = _phase_screen(system.trunk, stage, "calibration").command
+    _require_stages(system, branches=(arm,))
+    base = _stage_screen(system.trunk, stage, "calibration").command
 
     def image_of(coeffs):
         updated = system.with_commands(trunk={stage: coeffs})
@@ -125,10 +125,12 @@ def run_pointing_loop(
     require_float64(
         "run_pointing_loop", system, input_field, drift_table, gain, regularization
     )
-    system.branch(sense)
-    system.branch(science)
-    _phase_screen(system.trunk, drift_stage, "drift")
-    corrector = _phase_screen(system.trunk, corrector_stage, "corrector")
+    _require_stages(
+        system,
+        branches=(sense, science),
+        screens=((drift_stage, "drift"), (corrector_stage, "corrector")),
+    )
+    corrector = _stage_screen(system.trunk, corrector_stage, "corrector")
     drift_table = as_float_leaf(drift_table)
     n_modes = corrector.command.size
     if drift_table.shape[1] != n_modes:

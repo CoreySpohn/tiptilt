@@ -40,7 +40,7 @@ def _mask_stats(dark_zone, reference):
     )
 
 
-def _phase_screen(path, name, what):
+def _stage_screen(path, name, what):
     """The ``PhaseScreen`` op of the named stage of ``path``.
 
     Raises:
@@ -51,3 +51,28 @@ def _phase_screen(path, name, what):
     if not isinstance(op, PhaseScreen):
         raise TypeError(f"{what} stage {name!r} is not a PhaseScreen")
     return op
+
+
+def _require_stages(system, *, branches=(), screens=(), branch_stages=()):
+    """Raise unless every named branch and stage of ``system`` resolves.
+
+    Validation only; nothing is returned. Checks run in the order of the
+    arguments: branches, trunk screens, then branch stages.
+
+    Args:
+        system: The ``OpticalSystem``.
+        branches: Branch names that must exist.
+        screens: ``(stage_name, what)`` pairs naming trunk stages that must be
+            ``PhaseScreen`` ops; ``what`` words the error.
+        branch_stages: ``(branch_name, stage_name)`` pairs that must resolve.
+
+    Raises:
+        KeyError: If a branch or stage name does not resolve.
+        TypeError: If a named trunk screen is not a ``PhaseScreen``.
+    """
+    for name in branches:
+        system.branch(name)
+    for stage_name, what in screens:
+        _stage_screen(system.trunk, stage_name, what)
+    for branch_name, stage_name in branch_stages:
+        system.branch(branch_name).path.stage(stage_name)
