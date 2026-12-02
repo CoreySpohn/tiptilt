@@ -1,5 +1,9 @@
 """Tests for the programmable actuator-grid deformable mirror."""
 
+import os
+import subprocess
+import sys
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -100,11 +104,8 @@ class TestActuatorLattice:
         grid = PixelGrid.pupil(32)
         lattice = ActuatorLattice.build(grid, n_across=4, pitch=0.4, center=(0.0, 0.0))
         centers = np.asarray(lattice.centers)
-        k = int(
-            np.argmin(
-                centers[:, 0] + 100.0 * np.abs(centers[:, 1] - centers[:, 1].min())
-            )
-        )
+        bottom = np.flatnonzero(centers[:, 1] == centers[:, 1].min())
+        k = int(bottom[np.argmin(centers[bottom, 0])])
         assert centers[k, 0] < -0.5
         surface = np.asarray(lattice.surface(jnp.zeros(16).at[k].set(1.0)))
         xg, yg = map(np.asarray, grid.coordinates())
@@ -479,8 +480,31 @@ class TestActuatorDMSeams:
         ideal = device.basis.surface(command)
         assert not np.allclose(np.asarray(device.surface(command)), np.asarray(ideal))
 
-    def test_non_finite_hardware_limits_are_refused(self):
+    @pytest.mark.parametrize("bad", [float("nan"), float("inf")])
+    def test_non_finite_hardware_limits_are_refused(self, bad):
         with pytest.raises(ValueError, match="dac_step_nm"):
-            _actuator_setup(dac_step_nm=float("nan"))
+            _actuator_setup(dac_step_nm=bad)
         with pytest.raises(ValueError, match="stroke_limit_nm"):
-            _actuator_setup(stroke_limit_nm=float("nan"))
+            _actuator_setup(stroke_limit_nm=bad)
+
+    def test_lattice_builds_and_evaluates_in_float32(self):
+        """Fails if the far Gaussian tail underflows a float32 leaf. Runs in
+        a fresh interpreter with x64 off: 24 across on 64 pixels has samples
+        below the smallest float32."""
+        code = (
+            "import jax, jax.numpy as jnp, numpy as np\n"
+            "assert not jax.config.jax_enable_x64\n"
+            "from optixstuff.grids import PixelGrid\n"
+            "from tiptilt.dm import ActuatorLattice\n"
+            "grid = PixelGrid.pupil(64)\n"
+            "lat = ActuatorLattice.build(grid, n_across=24, pitch=1.0 / 24)\n"
+            "assert lat.gx.dtype == jnp.float32\n"
+            "c = jnp.asarray(np.random.default_rng(0).normal(size=576), jnp.float32)\n"
+            "dense = jnp.tensordot(c, lat.influence_basis(grid).B, axes=1)\n"
+            "assert np.allclose(lat.surface(c), dense, atol=1e-5)\n"
+        )
+        env = {k: v for k, v in os.environ.items() if k != "JAX_ENABLE_X64"}
+        done = subprocess.run(
+            [sys.executable, "-c", code], env=env, capture_output=True, text=True
+        )
+        assert done.returncode == 0, done.stderr

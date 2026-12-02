@@ -21,6 +21,8 @@ lattice size sets the correctable field of view (a dark hole reaches about
 ``n_across / 2`` lambda/D).
 """
 
+import math
+
 import equinox as eqx
 import jax
 import jax.numpy as jnp
@@ -29,6 +31,17 @@ from hwoutils.leaves import as_float_leaf
 from hwoutils.radial import get_center
 from jaxtyping import Array
 from physicaloptix import ModeBasis, PhaseScreen, PlaneKind
+
+# tol: algorithm, influence samples below the smallest normal float32 are
+# flushed to zero on purpose, so a float32 leaf never sees an underflow; the
+# dropped tail is below 1.2e-38 of the poke.
+_INFLUENCE_FLOOR = float(np.finfo(np.float32).tiny)
+
+
+def _influence_samples(pix, centers, log_coupling, pitch):
+    """Gaussian influence samples ``(len(pix), n)`` with the far tail flushed to 0."""
+    samples = np.exp(log_coupling * (pix[:, None] - centers[None, :]) ** 2 / pitch**2)
+    return np.where(samples < _INFLUENCE_FLOOR, 0.0, samples)
 
 
 @jax.custom_jvp
@@ -145,8 +158,8 @@ class ActuatorLattice(eqx.Module):
             raise ValueError("the lattice needs an axis-aligned pupil grid")
         # f(r) = coupling^((r/pitch)^2): Gaussian with f(0)=1, f(pitch)=coupling.
         log_coupling = np.log(coupling)
-        gx = np.exp(log_coupling * (x_pix[:, None] - cx[None, :]) ** 2 / pitch**2)
-        gy = np.exp(log_coupling * (y_pix[:, None] - cy[None, :]) ** 2 / pitch**2)
+        gx = _influence_samples(x_pix, cx, log_coupling, pitch)
+        gy = _influence_samples(y_pix, cy, log_coupling, pitch)
         return cls(
             coeffs=jnp.zeros(n_across * n_across),
             gx=as_float_leaf(gx),
@@ -179,7 +192,11 @@ class ActuatorLattice(eqx.Module):
         return self.surface(self.coeffs)
 
     def surface(self, command):
-        """The OPD map of an arbitrary command, ``(npix, npix)`` in nm."""
+        """The OPD map of an arbitrary command, ``(npix, npix)`` in nm.
+
+        The command is cast to the lattice precision, so a float64 command on
+        a float32 lattice is evaluated in float32.
+        """
         lattice = jnp.reshape(command, (self.n_across, self.n_across))
         return self.gy @ lattice.astype(self.gy.dtype) @ self.gx.T
 
@@ -219,6 +236,11 @@ class ActuatorLattice(eqx.Module):
         # B[(a, b)] = outer(gy[:, a], gx[:, b]) in (y, x) row-major order.
         modes = jnp.einsum("ja,ib->abji", gy, gx).reshape(n * n, self.npix, self.npix)
         return ModeBasis(B=modes, coeffs=jnp.zeros(self.n_modes))
+
+
+def _positive_finite(x):
+    """Whether ``x`` is a finite number above zero."""
+    return math.isfinite(x) and x > 0.0
 
 
 def _optional_float_leaf(x):
@@ -345,9 +367,11 @@ class ActuatorDM(PhaseScreen):
 
     def __check_init__(self):
         """Validate the hardware fields against the lattice."""
-        if self.dac_step_nm is not None and not self.dac_step_nm > 0.0:
+        if self.dac_step_nm is not None and not _positive_finite(self.dac_step_nm):
             raise ValueError(f"dac_step_nm must be positive, got {self.dac_step_nm}")
-        if self.stroke_limit_nm is not None and not self.stroke_limit_nm > 0.0:
+        if self.stroke_limit_nm is not None and not _positive_finite(
+            self.stroke_limit_nm
+        ):
             raise ValueError(
                 f"stroke_limit_nm must be positive, got {self.stroke_limit_nm}"
             )
