@@ -22,6 +22,7 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
+from hwoutils.leaves import as_float_leaf
 from hwoutils.radial import get_center
 from jaxtyping import Array
 from physicaloptix import ModeBasis, PhaseScreen, PlaneKind
@@ -449,6 +450,49 @@ class ActuatorLattice(eqx.Module):
         spectrum = self.fy @ lattice.astype(self.fy.dtype) @ self.fx.T
         return jnp.real(jnp.fft.ifft2(self.transfer * spectrum))
 
+    def influence_basis(self, grid):
+        """The explicit per-actuator influence maps, sampled directly on a grid.
+
+        For work that needs one map per actuator (a dense Jacobian, probe
+        amplitudes scaled by the sampled OPD). Each map is the Gaussian
+        ``coupling^((r/pitch)^2)`` about one lattice center, so the stack
+        agrees with :meth:`surface` except for the periodic wrap and the
+        grid-sampling of the analytic transfer. The stack costs
+        ``n_modes * npix**2`` values: use it only at modest scale.
+
+        Args:
+            grid: The pupil ``PixelGrid`` the lattice was built on.
+
+        Returns:
+            A ``ModeBasis`` with ``B`` of shape ``(n_modes, npix, npix)`` in nm
+            and zero coefficients, in the lattice command order.
+
+        Raises:
+            ValueError: If ``grid`` is not the grid size the lattice was built on.
+        """
+        if grid.shape != self.grid_shape:
+            raise ValueError(
+                f"grid {grid.shape} does not match the lattice grid {self.grid_shape}"
+            )
+        xg, yg = map(np.asarray, grid.coordinates())
+        centers = np.asarray(self.centers)
+        # f(r) = coupling^((r/pitch)^2): Gaussian with f(0)=1, f(pitch)=coupling.
+        r2 = (xg[None, :, :] - centers[:, 0, None, None]) ** 2 + (
+            yg[None, :, :] - centers[:, 1, None, None]
+        ) ** 2
+        modes = np.exp(np.log(self.coupling) * r2 / self.pitch**2)
+        return ModeBasis(B=jnp.asarray(modes), coeffs=jnp.zeros(self.n_modes))
+
+
+def _optional_float_leaf(x):
+    """Store an optional per-actuator table as a float leaf, ``None`` stays ``None``."""
+    return None if x is None else as_float_leaf(x)
+
+
+def _optional_float(x):
+    """Store an optional scalar as a Python float, ``None`` stays ``None``."""
+    return None if x is None else float(x)
+
 
 class ActuatorDM(PhaseScreen):
     """A deformable mirror on an :class:`ActuatorLattice`: flight-scale ready.
@@ -456,12 +500,57 @@ class ActuatorDM(PhaseScreen):
     The inherited with_command sets the FFT-evaluated lattice command.
     Command derivatives differentiate through the convolution. Use this
     device when a dense influence-function stack would exceed memory.
+
+    By default the mirror is ideal: the surface is the influence-function
+    sum of the commanded strokes. The optional hardware fields make it realize
+    its command imperfectly, as every driver, estimator and ``jacfwd``-built
+    Jacobian sees it (the ``isinstance`` seams see a ``PhaseScreen``)::
+
+        realized = gains * quantize(command) + offsets
+
+    - ``dac_step_nm``: DAC least-significant-bit quantization (straight-
+      through gradient, so model Jacobians keep the ideal slope while every
+      image sees the staircase). Probe amplitudes must exceed the step or
+      pairwise probing loses its signal -- real hardware physics.
+    - ``actuator_gains``: per-actuator response (1 = perfect, 0 = dead).
+      Gains flow into ``jacfwd`` Jacobians, so the model is gain-CALIBRATED:
+      dead columns vanish and Tikhonov-regularized control works around
+      them. An uncalibrated (model does not know) device needs a model-path
+      vs truth-path split, which is a driver seam, not a device property.
+    - ``actuator_offsets_nm``: additive surface offsets; a stuck actuator is
+      gain 0 plus its stuck value here.
+    - ``stroke_limit_nm``: per-actuator OPD limit applied by :meth:`clip`; pass
+      it as the harness ``stroke_cap_nm`` to enforce it inside a loop.
+
+    Attributes:
+        basis: The ``ActuatorLattice`` (its ``coeffs`` are the command).
+        actuator_gains: Optional ``(n_across * n_across,)`` response gains.
+        actuator_offsets_nm: Optional ``(n_across * n_across,)`` additive
+            offsets in nm.
+        dac_step_nm: Optional DAC step in nm (``None`` = continuous).
+        stroke_limit_nm: Optional per-actuator OPD limit in nm (``None`` =
+            unlimited).
     """
 
     basis: ActuatorLattice
+    actuator_gains: Array | None = eqx.field(converter=_optional_float_leaf)
+    actuator_offsets_nm: Array | None = eqx.field(converter=_optional_float_leaf)
+    dac_step_nm: float | None = eqx.field(static=True, converter=_optional_float)
+    stroke_limit_nm: float | None = eqx.field(static=True, converter=_optional_float)
 
-    def __init__(self, lattice, grid, *, wavelength_nm, plane=PlaneKind.PUPIL):
-        """Wrap a lattice as a phase stage.
+    def __init__(
+        self,
+        lattice,
+        grid,
+        *,
+        wavelength_nm,
+        plane=PlaneKind.PUPIL,
+        actuator_gains=None,
+        actuator_offsets_nm=None,
+        dac_step_nm=None,
+        stroke_limit_nm=None,
+    ):
+        """Wrap a lattice as a phase stage with an optional hardware model.
 
         Args:
             lattice: The ``ActuatorLattice`` (its ``coeffs`` are the command).
@@ -469,8 +558,17 @@ class ActuatorDM(PhaseScreen):
             wavelength_nm: Design wavelength of the phase screen.
             plane: The plane the mirror sits in (``INTERMEDIATE`` for an
                 out-of-pupil mirror behind a Fresnel relay).
+            actuator_gains: Optional per-actuator response gains (0 = dead).
+            actuator_offsets_nm: Optional per-actuator offsets in nm (a stuck
+                actuator is gain 0 plus its value here).
+            dac_step_nm: Optional DAC quantization step in nm.
+            stroke_limit_nm: Optional per-actuator OPD limit in nm.
         """
         super().__init__(lattice, grid, wavelength_nm=wavelength_nm, plane=plane)
+        self.actuator_gains = actuator_gains
+        self.actuator_offsets_nm = actuator_offsets_nm
+        self.dac_step_nm = dac_step_nm
+        self.stroke_limit_nm = stroke_limit_nm
 
     @classmethod
     def build(
@@ -483,16 +581,99 @@ class ActuatorDM(PhaseScreen):
         coupling=0.15,
         center=(0.0, 0.0),
         plane=PlaneKind.PUPIL,
+        **hardware,
     ):
-        """Build the mirror on a pupil grid (see :meth:`ActuatorLattice.build`)."""
+        """Build the mirror on a pupil grid (see :meth:`ActuatorLattice.build`).
+
+        Args:
+            grid: The pupil ``PixelGrid``.
+            n_across: Actuators across the lattice.
+            pitch: Actuator pitch in pupil-diameter units.
+            wavelength_nm: Design wavelength of the phase screen.
+            coupling: Nearest-neighbor influence fraction.
+            center: ``(x, y)`` of the lattice center in pupil-diameter units.
+            plane: The plane the mirror sits in (``INTERMEDIATE`` for an
+                out-of-pupil mirror behind a Fresnel relay).
+            **hardware: Any of ``dac_step_nm``, ``actuator_gains``,
+                ``actuator_offsets_nm`` and ``stroke_limit_nm`` (see the class
+                docstring); omitted fields leave the mirror ideal.
+
+        Returns:
+            An ``ActuatorDM`` with zero command.
+        """
         lattice = ActuatorLattice.build(
             grid, n_across=n_across, pitch=pitch, coupling=coupling, center=center
         )
-        return cls(lattice, grid, wavelength_nm=wavelength_nm, plane=plane)
+        return cls(lattice, grid, wavelength_nm=wavelength_nm, plane=plane, **hardware)
+
+    def __check_init__(self):
+        """Validate the hardware fields against the lattice."""
+        if self.dac_step_nm is not None and self.dac_step_nm <= 0.0:
+            raise ValueError(f"dac_step_nm must be positive, got {self.dac_step_nm}")
+        if self.stroke_limit_nm is not None and self.stroke_limit_nm <= 0.0:
+            raise ValueError(
+                f"stroke_limit_nm must be positive, got {self.stroke_limit_nm}"
+            )
+        n_modes = self.basis.n_modes
+        for name, values in (
+            ("actuator_gains", self.actuator_gains),
+            ("actuator_offsets_nm", self.actuator_offsets_nm),
+        ):
+            if values is not None and values.shape != (n_modes,):
+                raise ValueError(
+                    f"{name} must have shape ({n_modes},), got {tuple(values.shape)}"
+                )
+
+    @property
+    def centers(self):
+        """Actuator centers, ``(n_across * n_across, 2)`` in pupil-diameter units."""
+        return self.basis.centers
+
+    def realized_command(self, command=None):
+        """The command in nm after quantization, gains and offsets.
+
+        The DAC rounds the command to its physical staircase. Its
+        straight-through derivative treats rounding as the identity, so
+        command tangents retain the per-actuator gains. An ideal mirror
+        returns the command unchanged.
+
+        Args:
+            command: Actuator strokes in nm; default is the current command.
+
+        Returns:
+            The strokes the actuators produce, shape ``(n_across * n_across,)``.
+        """
+        command = self.command if command is None else command
+        if self.dac_step_nm is not None:
+            command = self.dac_step_nm * _round_straight_through(
+                command / self.dac_step_nm
+            )
+        if self.actuator_gains is not None:
+            command = self.actuator_gains * command
+        if self.actuator_offsets_nm is not None:
+            command = command + self.actuator_offsets_nm
+        return command
+
+    def clip(self, command):
+        """Per-actuator stroke clipping (identity when unlimited).
+
+        Args:
+            command: Actuator strokes in nm.
+
+        Returns:
+            The command, clipped to ``[-stroke_limit_nm, stroke_limit_nm]``.
+        """
+        if self.stroke_limit_nm is None:
+            return command
+        return jnp.clip(command, -self.stroke_limit_nm, self.stroke_limit_nm)
+
+    def opd(self):
+        """The applied optical path difference after the hardware response."""
+        return self.basis.surface(self.realized_command())
 
     def surface(self, command):
         """The OPD map a command produces, ``(npix, npix)`` in nm."""
-        return self.basis.surface(command)
+        return self.basis.surface(self.realized_command(command))
 
 
 __all__ = [

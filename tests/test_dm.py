@@ -1,5 +1,6 @@
 """Tests for the programmable actuator-grid deformable mirror."""
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -425,6 +426,191 @@ class TestHardwareScenarios:
         open_loop = run(hardware_dm(stuck_nm=40.0), "open-loop")
         assert result.metrics.final_contrast < 0.3 * result.metrics.initial_contrast
         assert result.metrics.final_contrast < 0.3 * open_loop.metrics.final_contrast
+
+
+def _actuator_setup(npix=24, n_across=8, **hardware):
+    grid = PixelGrid.pupil(npix)
+    device = ActuatorDM.build(
+        grid, n_across=n_across, pitch=1.0 / n_across, wavelength_nm=WL, **hardware
+    )
+    xg, yg = map(np.asarray, grid.coordinates())
+    aperture = (xg**2 + yg**2 <= 0.25).astype(complex)
+    field = Field(data=jnp.asarray(aperture), grid=grid, plane=PlaneKind.PUPIL)
+    return grid, device, field
+
+
+def _ideal_screen(device, command):
+    """The same lattice as a plain ideal mirror carrying ``command``."""
+    return ActuatorDM(device.basis, device.grid, wavelength_nm=WL).with_command(
+        jnp.asarray(command)
+    )
+
+
+# tol: algorithm, the dense Gaussian stack and the FFT convolution differ only
+# by the periodic copies of the tails (about 1e-12 nm for this lattice).
+INFLUENCE_BASIS_ATOL = 1e-11
+
+
+class TestActuatorDMHardware:
+    def test_ideal_device_applies_the_command_unchanged(self):
+        _grid, device, field = _actuator_setup()
+        n = device.command.size
+        command = jnp.linspace(-3.0, 3.0, n)
+        assert device.dac_step_nm is None and device.actuator_gains is None
+        assert device.actuator_offsets_nm is None and device.stroke_limit_nm is None
+        np.testing.assert_array_equal(
+            np.asarray(device.with_command(command).opd()),
+            np.asarray(device.basis.surface(command)),
+        )
+        np.testing.assert_array_equal(
+            np.asarray(device.surface(command)),
+            np.asarray(device.basis.surface(command)),
+        )
+        assert jnp.array_equal(device.realized_command(command), command)
+        assert field.data.shape == device.grid.shape
+
+    def test_quantization_staircase(self):
+        _grid, device, field = _actuator_setup(dac_step_nm=2.0)
+        n = device.command.size
+        flat = device.with_command(jnp.zeros(n))
+        sub_lsb = device.with_command(jnp.full(n, 0.9))  # below step/2 -> rounds to 0
+        assert jnp.allclose(sub_lsb(field).data, flat(field).data)
+        one_step = device.with_command(jnp.full(n, 1.4))  # rounds to 2.0
+        ideal_two = _ideal_screen(device, jnp.full(n, 2.0))
+        assert jnp.allclose(one_step(field).data, ideal_two(field).data)
+        assert not jnp.allclose(one_step(field).data, flat(field).data)
+
+    @pytest.mark.float64_only(reason="wavefront-control command Jacobian")
+    def test_jacobian_keeps_gains_and_straight_through_quantizer(self):
+        """Fails if command derivatives skip hardware gains or round tangents."""
+        grid, ideal_dev, field = _actuator_setup()
+        gains = jnp.ones(ideal_dev.command.size).at[3].set(0.5)
+        _, device, _ = _actuator_setup(actuator_gains=gains, dac_step_nm=2.0)
+        focal = PixelGrid.focal(32, 0.5, Frame(WL, 1.0, "circumscribed"))
+        fxg, fyg = map(np.asarray, focal.coordinates())
+        mask = jnp.asarray((np.abs(fxg - 3.0) < 0.8) & (np.abs(fyg) < 0.8))
+
+        arm = OpticalPath((Stage("science", Fraunhofer(grid_in=grid, grid_out=focal)),))
+        split = BeamSplitter.energy(0.0, grid=grid, plane=PlaneKind.PUPIL)
+
+        def system_for(screen):
+            return OpticalSystem(
+                OpticalPath((Stage("dm", screen),)),
+                split,
+                (Branch("science", "transmit", arm),),
+            )
+
+        ideal, hardware = system_for(ideal_dev), system_for(device)
+        ideal_path, _ = ideal.as_channel_path("science")
+        hardware_path, _ = hardware.as_channel_path("science")
+        g_ideal = DarkZoneModel.build(ideal_path, 0, mask, jacobian_field=field).g_dz
+        g_hw = DarkZoneModel.build(hardware_path, 0, mask, jacobian_field=field).g_dz
+        assert jnp.max(jnp.abs(g_ideal[:, 3])) > 1e-6
+        np.testing.assert_allclose(g_hw, g_ideal * gains, atol=1e-12)
+        shared = linearize_shared(hardware, field, wavelength_nm=WL, shared_stage="dm")
+        np.testing.assert_allclose(
+            shared["science"].g_shared[:, mask].T, g_hw, atol=1e-12
+        )
+
+    @pytest.mark.float64_only(reason="wavefront-control command Jacobian")
+    def test_dead_actuator_ignores_command_and_zeroes_jacobian(self):
+        n = ActuatorDM.build(
+            PixelGrid.pupil(24), n_across=8, pitch=0.125, wavelength_nm=WL
+        ).command.size
+        gains = jnp.ones(n).at[3].set(0.0)
+        grid, device, field = _actuator_setup(actuator_gains=gains)
+        poke_dead = device.with_command(jnp.zeros(n).at[3].set(50.0))
+        flat = device.with_command(jnp.zeros(n))
+        assert jnp.allclose(poke_dead(field).data, flat(field).data)
+
+        focal = PixelGrid.focal(32, 0.5, Frame(WL, 1.0, "circumscribed"))
+        fxg, fyg = map(np.asarray, focal.coordinates())
+        mask = jnp.asarray((np.abs(fxg - 3.0) < 0.8) & (np.abs(fyg) < 0.8))
+        path = OpticalPath(
+            stages=(
+                Stage("dm", device),
+                Stage("science", Fraunhofer(grid_in=grid, grid_out=focal)),
+            )
+        )
+        model = DarkZoneModel.build(path, 0, mask, jacobian_field=field)
+        col = model.g_dz[:, 3]
+        others = jnp.delete(model.g_dz, 3, axis=1)
+        assert float(jnp.max(jnp.abs(col))) < 1e-14 * float(jnp.max(jnp.abs(others)))
+
+    def test_stuck_actuator_offset_applies_without_command(self):
+        n = 64
+        offsets = jnp.zeros(n).at[5].set(30.0)
+        _grid, device, field = _actuator_setup(
+            actuator_gains=jnp.ones(n).at[5].set(0.0), actuator_offsets_nm=offsets
+        )
+        flat_cmd = device.with_command(jnp.zeros(n))
+        ideal = _ideal_screen(device, offsets)
+        assert jnp.allclose(flat_cmd(field).data, ideal(field).data)
+        # commanding the stuck actuator changes nothing
+        poke_stuck = device.with_command(jnp.zeros(n).at[5].set(80.0))
+        assert jnp.allclose(poke_stuck(field).data, flat_cmd(field).data)
+
+    def test_clip_enforces_the_per_actuator_stroke_limit(self):
+        _grid, device, _field = _actuator_setup(stroke_limit_nm=3.0)
+        wild = jnp.linspace(-10.0, 10.0, device.command.size)
+        clipped = device.clip(wild)
+        assert float(jnp.max(jnp.abs(clipped))) <= 3.0
+        # No limit -> identity.
+        _, free, _ = _actuator_setup()
+        np.testing.assert_array_equal(np.asarray(free.clip(wild)), np.asarray(wild))
+
+    def test_centers_are_the_lattice_centers(self):
+        _grid, device, _field = _actuator_setup()
+        assert device.centers.shape == (device.command.size, 2)
+        np.testing.assert_array_equal(
+            np.asarray(device.centers), np.asarray(device.basis.centers)
+        )
+
+    def test_validation_errors(self):
+        with pytest.raises(ValueError, match="dac_step_nm"):
+            _actuator_setup(dac_step_nm=-1.0)
+        with pytest.raises(ValueError, match="stroke_limit_nm"):
+            _actuator_setup(stroke_limit_nm=0.0)
+        with pytest.raises(ValueError, match="actuator_gains"):
+            _actuator_setup(actuator_gains=jnp.ones(3))
+        with pytest.raises(ValueError, match="actuator_offsets_nm"):
+            _actuator_setup(actuator_offsets_nm=jnp.ones(3))
+
+    def test_hardware_device_jits_and_differentiates(self):
+        _grid, device, _field = _actuator_setup(
+            dac_step_nm=2.0, actuator_gains=jnp.ones(64).at[2].set(0.0)
+        )
+        command = jnp.linspace(-3.0, 3.0, 64)
+
+        def opd(c):
+            return device.with_command(c).opd()
+
+        jitted = jax.jit(opd)(command)
+        np.testing.assert_allclose(np.asarray(jitted), np.asarray(opd(command)))
+        column = jax.jit(jax.jacfwd(opd))(command)
+        assert float(jnp.max(jnp.abs(column[..., 2]))) == 0.0
+        assert float(jnp.max(jnp.abs(column[..., 3]))) > 0.5
+
+
+class TestInfluenceBasisMethod:
+    def test_dense_stack_matches_the_fft_surface(self):
+        grid = PixelGrid.pupil(64)
+        lattice = ActuatorLattice.build(grid, n_across=6, pitch=0.08)
+        basis = lattice.influence_basis(grid)
+        assert basis.B.shape == (36, 64, 64)
+        assert basis.coeffs.shape == (36,)
+        command = jnp.asarray(np.random.default_rng(1).normal(size=36))
+        dense = jnp.tensordot(command, basis.B, axes=1)
+        np.testing.assert_allclose(
+            np.asarray(dense),
+            np.asarray(lattice.surface(command)),
+            atol=INFLUENCE_BASIS_ATOL,
+        )
+
+    def test_rejects_a_grid_of_another_size(self):
+        lattice = ActuatorLattice.build(PixelGrid.pupil(16), n_across=4, pitch=0.2)
+        with pytest.raises(ValueError, match="does not match the lattice grid"):
+            lattice.influence_basis(PixelGrid.pupil(32))
 
 
 def eqx_coeffs(basis, coeffs):
