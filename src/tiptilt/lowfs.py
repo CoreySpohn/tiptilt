@@ -128,7 +128,7 @@ def run_pointing_loop(
     _require_stages(
         system,
         branches=(sense, science),
-        screens=((drift_stage, "drift"), (corrector_stage, "corrector")),
+        screens=((drift_stage, "drift"),),
     )
     corrector = _stage_screen(system.trunk, corrector_stage, "corrector")
     drift_table = as_float_leaf(drift_table)

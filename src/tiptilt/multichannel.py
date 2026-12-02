@@ -272,6 +272,9 @@ def run_multichannel(
     _require_stages(
         system,
         screens=((drift_stage, "drift"), (shared_dm_stage, "shared corrector")),
+        branch_stages=tuple(
+            (name, stage_name) for name, (stage_name, _) in (local_drift or {}).items()
+        ),
     )
 
     mcl = linearize_shared(
@@ -291,7 +294,6 @@ def run_multichannel(
 
     local = {}
     for name, (stage_name, table) in (local_drift or {}).items():
-        _require_stages(system, branch_stages=((name, stage_name),))
         local[name] = (stage_name, as_float_leaf(table))
     drift_table = as_float_leaf(drift_table)
 
