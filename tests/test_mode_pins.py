@@ -27,7 +27,8 @@ stored peak of each array:
 - stroke-min command: 2.6e-11 of peak (the multiplier search is ill conditioned);
 - stroke-min history: 4.8e-12 of peak;
 - two-DM oracle command: 1.1e-12 of peak;
-- two-DM broadband pairwise command: 4.0e-14 of peak;
+- two-DM broadband pairwise command: 1.1e-13 of peak (0.699 of the earlier bound
+  of 1.6e-13 on the Linux quick tier; the first CI run gave 4.0e-14);
 - Kalman commands: 9.3e-7 of peak.
 
 Every other key keeps ``N_ULPS`` or ``KALMAN_RTOL``. The bounds stay far below the
@@ -79,7 +80,7 @@ COMMAND_RTOL = {
     "predictive_command": 8.3e-14,
     "strokemin_command": 1.1e-10,
     "two_dm_oracle_command": 4.3e-12,
-    "two_dm_broadband_pairwise_command": 1.6e-13,
+    "two_dm_broadband_pairwise_command": 4.5e-13,
     "two_dm_broadband_kalman_command": 3.7e-6,
     "strokemin_history": 1.9e-11,
 }

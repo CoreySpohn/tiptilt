@@ -13,9 +13,12 @@ history, for the oracle and pairwise paths. The references were made on the Mac
 CPU build, where a rerun matches them exactly; ``N_ULPS`` is a stated allowance
 for the reduction order of another XLA build (the Linux runner). The Kalman
 update amplifies that round-off: on the Linux runner the dig history moved by
-1.4e-7 relative by its fourth step, so the Kalman paths are held to
-``KALMAN_RTOL``, four times that measurement. Every key is checked before the
-test fails, and the failure lists each key with its worst difference.
+1.4e-7 relative by its fourth step, and the maintained Kalman history by 1.6e-7
+(0.267 of the earlier bound of 6e-7), so the Kalman paths are held to
+``KALMAN_RTOL``, four times the larger measurement. For the oracle and pairwise
+paths the Linux difference was at most 0.267 of ``N_ULPS`` on the same run.
+Every key is checked before the test fails, and the failure lists each key with
+its worst difference.
 
 Two keys were re-baselined when the loops took a ``Plant``: ``maintain_pairwise``
 and ``maintain_kalman``. Before, ``maintain_dark_hole`` handed the estimator a
@@ -50,7 +53,7 @@ from tiptilt.testbed import ALGORITHMS, dig_from_cold, hold_against_drift, run
 
 GOLDEN = Path(__file__).parent / "data" / "estimator_histories.npz"
 N_ULPS = 64
-KALMAN_RTOL = 6e-7  # tol: algorithm, 4x the Linux-vs-macOS Kalman drift
+KALMAN_RTOL = 6.5e-7  # tol: algorithm, 4x the Linux-vs-macOS Kalman drift (1.6e-7)
 
 pytestmark = pytest.mark.float64_only(reason="wavefront control")
 
