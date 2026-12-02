@@ -30,17 +30,10 @@ import numpy as np
 from hwoutils.leaves import as_complex_leaf, as_float_leaf
 from hwoutils.precision import require_float64
 from jaxtyping import Array
-from physicaloptix import PhaseScreen, linearize_shared
+from physicaloptix import linearize_shared
 
-from tiptilt._loop import _closed_loop, _mask_stats
+from tiptilt._loop import _closed_loop, _mask_stats, _phase_screen
 from tiptilt.control import AbstractController
-
-
-def _stage_index(path, name, context):
-    names = [stage.name for stage in path.stages]
-    if name not in names:
-        raise ValueError(f"unknown {context} stage {name!r}; stages are {names}")
-    return names.index(name)
 
 
 def _channel_fields(blocks):
@@ -260,6 +253,11 @@ def run_multichannel(
         Dict with ``command`` (final shared command), ``history`` (absolute
         dark-zone contrast per channel), and ``excess`` (contrast of the
         reference-subtracted field per channel -- the drift-tracking axis).
+
+    Raises:
+        KeyError: If a stage or branch name does not resolve.
+        TypeError: If the drift or shared corrector stage is not a
+            ``PhaseScreen``.
     """
     require_float64(
         "run_multichannel",
@@ -271,11 +269,8 @@ def run_multichannel(
         regularization,
         weights,
     )
-    trunk_drift = _stage_index(system.trunk, drift_stage, "drift")
-    trunk_dm = _stage_index(system.trunk, shared_dm_stage, "shared corrector")
-    for stage_idx, label in ((trunk_drift, "drift"), (trunk_dm, "shared_dm")):
-        if not isinstance(system.trunk.stages[stage_idx].op, PhaseScreen):
-            raise TypeError(f"{label} stage is not a PhaseScreen")
+    _phase_screen(system.trunk, drift_stage, "drift")
+    _phase_screen(system.trunk, shared_dm_stage, "shared corrector")
 
     mcl = linearize_shared(
         system,
@@ -293,39 +288,19 @@ def run_multichannel(
     )
 
     local = {}
-    if local_drift:
-        branch_names = [branch.name for branch in system.branches]
-        for name, (stage_name, table) in local_drift.items():
-            branch_idx = branch_names.index(name)
-            stage_idx = _stage_index(
-                system.branches[branch_idx].path, stage_name, f"{name} local"
-            )
-            local[name] = (branch_idx, stage_idx, as_float_leaf(table))
-
-    drift = system.trunk.stages[trunk_drift].op
-    mirror = system.trunk.stages[trunk_dm].op
+    for name, (stage_name, table) in (local_drift or {}).items():
+        system.branch(name).path.stage(stage_name)  # KeyError if either is unknown
+        local[name] = (stage_name, as_float_leaf(table))
     drift_table = as_float_leaf(drift_table)
 
     def with_state(command, frame):
-        updated = eqx.tree_at(
-            lambda s: (
-                s.trunk.stages[trunk_drift].op,
-                s.trunk.stages[trunk_dm].op,
-            ),
-            system,
-            (
-                drift.with_command(drift_table[frame]),
-                mirror.with_command(command),
-            ),
+        return system.with_commands(
+            trunk={drift_stage: drift_table[frame], shared_dm_stage: command},
+            branches={
+                name: {stage_name: table[frame]}
+                for name, (stage_name, table) in local.items()
+            },
         )
-        for branch_idx, stage_idx, table in local.values():
-            optic = updated.branches[branch_idx].path.stages[stage_idx].op
-            updated = eqx.tree_at(
-                lambda s, b=branch_idx, st=stage_idx: s.branches[b].path.stages[st].op,
-                updated,
-                optic.with_command(table[frame]),
-            )
-        return updated
 
     def step(state, frame):
         command, law = state

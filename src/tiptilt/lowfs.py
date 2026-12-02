@@ -17,32 +17,14 @@ relay element and remains a follow-on; it exercises the same seams built
 here (the fork, the response matrix, the integrator).
 """
 
-import equinox as eqx
 import jax
 import jax.numpy as jnp
 import jax.random as jr
 from hwoutils.leaves import as_float_leaf
 from hwoutils.precision import require_float64
-from physicaloptix import PhaseScreen
 
-from tiptilt._loop import _closed_loop, _mask_stats
+from tiptilt._loop import _closed_loop, _mask_stats, _phase_screen
 from tiptilt.sensing import zwfs_reconstruct
-
-
-def _trunk_stage_index(system, name, what):
-    names = [stage.name for stage in system.trunk.stages]
-    if name not in names:
-        raise KeyError(f"{what} stage {name!r} not in trunk stages {names}")
-    index = names.index(name)
-    if not isinstance(system.trunk.stages[index].op, PhaseScreen):
-        raise TypeError(f"{what} stage {name!r} is not a PhaseScreen")
-    return index
-
-
-def _branch_check(system, name):
-    names = [branch.name for branch in system.branches]
-    if name not in names:
-        raise KeyError(f"arm {name!r} not in branches {names}")
 
 
 def lowfs_calibrate(system, input_field, *, arm, stage):
@@ -70,15 +52,11 @@ def lowfs_calibrate(system, input_field, *, arm, stage):
         TypeError: If the named stage is not a ``PhaseScreen``.
     """
     require_float64("lowfs_calibrate", system, input_field)
-    _branch_check(system, arm)
-    index = _trunk_stage_index(system, stage, "calibration")
-    optic = system.trunk.stages[index].op
-    base = optic.command
+    system.branch(arm)
+    base = _phase_screen(system.trunk, stage, "calibration").command
 
     def image_of(coeffs):
-        updated = eqx.tree_at(
-            lambda s: s.trunk.stages[index].op, system, optic.with_command(coeffs)
-        )
+        updated = system.with_commands(trunk={stage: coeffs})
         outputs, _ = updated.propagate(input_field)
         return jnp.abs(outputs[arm].data) ** 2
 
@@ -147,13 +125,11 @@ def run_pointing_loop(
     require_float64(
         "run_pointing_loop", system, input_field, drift_table, gain, regularization
     )
-    _branch_check(system, sense)
-    _branch_check(system, science)
-    drift_index = _trunk_stage_index(system, drift_stage, "drift")
-    corrector_index = _trunk_stage_index(system, corrector_stage, "corrector")
+    system.branch(sense)
+    system.branch(science)
+    _phase_screen(system.trunk, drift_stage, "drift")
+    corrector = _phase_screen(system.trunk, corrector_stage, "corrector")
     drift_table = as_float_leaf(drift_table)
-    drift = system.trunk.stages[drift_index].op
-    corrector = system.trunk.stages[corrector_index].op
     n_modes = corrector.command.size
     if drift_table.shape[1] != n_modes:
         raise ValueError(
@@ -170,13 +146,8 @@ def run_pointing_loop(
     e_ref = outputs[science].data[mask]
 
     def with_state(command, frame):
-        return eqx.tree_at(
-            lambda s: (
-                s.trunk.stages[drift_index].op,
-                s.trunk.stages[corrector_index].op,
-            ),
-            system,
-            (drift.with_command(drift_table[frame]), corrector.with_command(command)),
+        return system.with_commands(
+            trunk={drift_stage: drift_table[frame], corrector_stage: command}
         )
 
     def step(state, frame):

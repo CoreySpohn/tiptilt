@@ -169,7 +169,7 @@ def test_stage_lookup_error_types(scenario):
 
 def test_validation_errors(scenario):
     p = scenario.params
-    with pytest.raises(KeyError, match="arm"):
+    with pytest.raises(KeyError, match="branch"):
         lowfs_calibrate(p["system"], p["input_field"], arm="nope", stage="fsm")
     with pytest.raises(KeyError, match="stage"):
         lowfs_calibrate(p["system"], p["input_field"], arm="lowfs", stage="nope")

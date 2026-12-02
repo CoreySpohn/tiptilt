@@ -2,6 +2,7 @@
 
 import jax
 import jax.numpy as jnp
+from physicaloptix import PhaseScreen
 
 
 def _closed_loop(step_fn, state0, n_steps, unrolled):
@@ -37,3 +38,16 @@ def _mask_stats(dark_zone, reference):
         jnp.mean(jnp.abs(dark_zone) ** 2),
         jnp.mean(jnp.abs(dark_zone - reference) ** 2),
     )
+
+
+def _phase_screen(path, name, what):
+    """The ``PhaseScreen`` op of the named stage of ``path``.
+
+    Raises:
+        KeyError: If no stage has that name.
+        TypeError: If the stage is not a ``PhaseScreen``.
+    """
+    op = path.stage(name)
+    if not isinstance(op, PhaseScreen):
+        raise TypeError(f"{what} stage {name!r} is not a PhaseScreen")
+    return op

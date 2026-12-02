@@ -140,27 +140,27 @@ def _with_stop(system):
 
 
 class TestStageLookupErrors:
-    """A missing name is a ValueError and a wrong stage kind a TypeError."""
+    """A missing name is a KeyError and a wrong stage kind a TypeError."""
 
-    def test_unknown_trunk_stage_raises_value_error(self):
+    def test_unknown_trunk_stage_raises_key_error(self):
         system, field, masks = _system()
-        with pytest.raises(ValueError, match="nope"):
+        with pytest.raises(KeyError, match="nope"):
             run_multichannel(system, field, **_run_kwargs(masks, drift_stage="nope"))
-        with pytest.raises(ValueError, match="nope"):
+        with pytest.raises(KeyError, match="nope"):
             run_multichannel(
                 system, field, **_run_kwargs(masks, shared_dm_stage="nope")
             )
 
-    def test_unknown_local_branch_or_stage_raises_value_error(self):
+    def test_unknown_local_branch_or_stage_raises_key_error(self):
         system, field, masks = _system()
         table = jnp.zeros((2, 2))
-        with pytest.raises(ValueError, match="nope"):
+        with pytest.raises(KeyError, match="nope"):
             run_multichannel(
                 system,
                 field,
                 **_run_kwargs(masks, local_drift={"wfs": ("nope", table)}),
             )
-        with pytest.raises(ValueError, match="nope"):
+        with pytest.raises(KeyError, match="nope"):
             run_multichannel(
                 system,
                 field,
