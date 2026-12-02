@@ -5,9 +5,11 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from physicaloptix import Field
 
+from tiptilt import testbed
 from tiptilt.control import DarkZoneModel, EFCController, close_dark_hole
-from tiptilt.maintenance import maintain_dark_hole
+from tiptilt.maintenance import maintain_dark_hole, maintained_residual_field
 from tiptilt.plant import Plant
 from tiptilt.sensing import (
     AbstractEstimator,
@@ -16,7 +18,7 @@ from tiptilt.sensing import (
     PairwiseEstimator,
     probe_measurement,
 )
-from tiptilt.testbed import dig_from_cold, hold_against_drift, one_dm_vs_two_dm
+from tiptilt.testbed import dig_from_cold, hold_against_drift, one_dm_vs_two_dm, run
 
 pytestmark = pytest.mark.float64_only(reason="wavefront control")
 
@@ -236,3 +238,115 @@ def test_embed_command_places_a_mirror_and_refuses_a_stranger():
         model.embed_command(coefficients, 1)
     with pytest.raises(ValueError, match="coefficients"):
         model.embed_command(coefficients[:-1], 0)
+
+
+def test_maintained_residual_field_refuses_a_plant_without_a_drift_law():
+    """Fails if the drift-law guard is dropped (it would be an AttributeError)."""
+    _q, model, _plant = _maintain_objects()
+    still = Plant.build(_q["path"], _q["input_field"], _q["dm_indices"])
+    controller = EFCController.build(model, gain=0.5, regularization=1e-8)
+    with pytest.raises(ValueError, match="drift law"):
+        maintained_residual_field(
+            still,
+            model,
+            controller,
+            OracleEstimator(),
+            n_steps=2,
+            dt_s=10.0,
+            epoch=None,
+        )
+
+
+def test_maintained_residual_field_type_checks_before_reading_the_plant():
+    """Fails if a wrong first argument gives AttributeError instead of TypeError."""
+    _q, model, _plant = _maintain_objects()
+    controller = EFCController.build(model, gain=0.5, regularization=1e-8)
+    with pytest.raises(TypeError, match="Plant"):
+        maintained_residual_field(
+            model,
+            model,
+            controller,
+            OracleEstimator(),
+            n_steps=2,
+            dt_s=10.0,
+            epoch=None,
+        )
+
+
+def test_a_plant_checks_its_drift_pairing_when_built_directly():
+    """Fails if constructing Plant without build skips the structural checks."""
+    _q, _model, plant = _maintain_objects()
+    with pytest.raises(ValueError, match="together"):
+        Plant(
+            path=plant.path,
+            input_field=plant.input_field,
+            indices=plant.indices,
+            split_points=plant.split_points,
+            drift=plant.drift,
+        )
+
+
+def test_a_detector_plant_without_a_key_names_the_missing_key():
+    """Fails if a missing key reaches JAX as split(None)."""
+    p, model, _plant = _dig_objects()
+    plant = Plant.build(
+        p["path"],
+        p["input_field"],
+        p["dm_indices"],
+        detector=lambda image, key: image,
+    )
+    with pytest.raises(ValueError, match="pass key"):
+        plant.intensity(jnp.zeros(model.n_total))
+    with pytest.raises(ValueError, match="pass key"):
+        probe_measurement(plant, model, jnp.zeros(model.n_total), p["probes"][0])
+
+
+def test_close_dark_hole_refuses_a_drifting_plant():
+    """Fails if a dig silently scores a plant whose drift it never advances."""
+    _q, model, plant = _maintain_objects()
+    controller = EFCController.build(model, gain=0.5, regularization=1e-8)
+    with pytest.raises(ValueError, match="maintain_dark_hole"):
+        close_dark_hole(plant, model, controller, OracleEstimator(), n_steps=1)
+
+
+def test_probe_sets_are_checked_at_construction():
+    """Fails if an empty or mis-sized probe set waits for the first estimate."""
+    _p, model, _plant = _dig_objects()
+    with pytest.raises(ValueError, match="at least one probe"):
+        PairwiseEstimator(())
+    with pytest.raises(ValueError, match="at least one probe"):
+        KalmanEstimator.build(model, probes=())
+    with pytest.raises(ValueError, match="stacked command of length"):
+        KalmanEstimator.build(model, probes=(jnp.zeros(model.n_total + 1),))
+
+
+def test_maintain_scenario_builds_its_model_on_the_model_field(monkeypatch):
+    """Fails if the testbed maintain runner ignores a scenario's model_field."""
+    scenario = hold_against_drift(n_steps=2)
+    design = Field(
+        data=scenario.params["input_field"].data * 0.5,
+        grid=scenario.params["input_field"].grid,
+        plane=scenario.params["input_field"].plane,
+    )
+    scenario.params["model_field"] = design
+    seen = []
+    real = testbed.maintain_dark_hole
+
+    def spy(plant, model, *args, **kwargs):
+        seen.append(model)
+        return real(plant, model, *args, **kwargs)
+
+    monkeypatch.setattr(testbed, "maintain_dark_hole", spy)
+    run(scenario, "oracle-efc")
+    assert jnp.array_equal(seen[0].design_field.data, design.data)
+    assert not jnp.array_equal(
+        seen[0].design_field.data, scenario.params["input_field"].data
+    )
+
+
+def test_testbed_refuses_a_stale_probe_dm():
+    """Fails if a scenario's removed probe_dm key is silently ignored."""
+    scenario = dig_from_cold(n_steps=1)
+    scenario.params["probe_dm"] = 0
+    with pytest.raises(ValueError, match="probe_dm"):
+        run(scenario, "pairwise-efc")
