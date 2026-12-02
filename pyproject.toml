@@ -45,6 +45,8 @@ test = [
     "hwoutils[jax]>=4.0.0",
     # The replay tests render a residual through the coronagraphoto renderer.
     "coronagraphoto>=8.0.0",
+    # test_replay_interop builds a scene directly.
+    "skyscapes>=7.0.0",
 ]
 docs = [
     "sphinx>=7.2.6",
