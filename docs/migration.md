@@ -52,7 +52,7 @@ entry point takes it first. An estimator measures only through `Plant.intensity`
   digs are unchanged.
 - The testbed refuses a scenario that still carries `probe_dm`. A `maintain` scenario builds
   its model on `model_field` when it sets one, as a `dig` scenario does.
-- `run_multichannel` and `run_pointing_loop` are unchanged.
+- `run_pointing_loop` is unchanged.
 
 ```text
 # before
@@ -61,6 +61,27 @@ close_dark_hole(model, controller, PairwiseEstimator(input_field=f, probe_dm=1, 
 # after
 plant = Plant.build(path, f, 1)
 close_dark_hole(plant, model, controller, PairwiseEstimator(probes), n_steps=...)
+```
+
+## Unknown stage and branch names raise KeyError
+
+`run_multichannel` now resolves its trunk stage, local-drift stage and local-drift branch
+names through `physicaloptix`, so an unknown name raises `KeyError`, where it used to raise
+`ValueError`. The arm and stage lookups of `lowfs_calibrate` and `run_pointing_loop` already
+raised `KeyError` and are unchanged.
+
+```python
+# before
+try:
+    run_multichannel(system, ..., drift_stage="missing")
+except ValueError:
+    ...
+
+# after
+try:
+    run_multichannel(system, ..., drift_stage="missing")
+except KeyError:
+    ...
 ```
 
 ## Dependency floors
