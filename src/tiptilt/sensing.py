@@ -106,6 +106,11 @@ def probe_measurement(plant, model, command, probe, *, key=None):
         )
     if plant.detector is None:
         key_plus = key_minus = None
+    elif key is None:
+        raise ValueError(
+            "this plant has a detector; pass key= (to the driver or to "
+            "probe_measurement)"
+        )
     else:
         key_plus, key_minus = jax.random.split(key)
     i_plus = plant.intensity(command + probe, key=key_plus)
@@ -413,6 +418,11 @@ class PairwiseEstimator(AbstractEstimator):
     probes: tuple
     regularization: float = eqx.field(static=True, default=0.0)
 
+    def __check_init__(self):
+        """Refuse a structurally invalid object at construction."""
+        if len(self.probes) == 0:
+            raise ValueError("PairwiseEstimator needs at least one probe")
+
     def estimate(self, model, command, plant, *, key=None):
         """A batch pairwise estimate at the current command."""
         require_float64("PairwiseEstimator.estimate", self, model, command, plant)
@@ -476,7 +486,8 @@ class KalmanEstimator(AbstractEstimator):
             A ``KalmanEstimator``.
 
         Raises:
-            ValueError: If the model has no materialized Jacobian.
+            ValueError: If the model has no materialized Jacobian, the probe
+                tuple is empty, or a probe is not of length ``model.n_total``.
         """
         require_float64(
             "KalmanEstimator.build",
@@ -491,6 +502,17 @@ class KalmanEstimator(AbstractEstimator):
                 "KalmanEstimator needs a materialized Jacobian; build the "
                 "DarkZoneModel with materialize_jacobian=True"
             )
+        probes = tuple(probes)
+        if len(probes) == 0:
+            raise ValueError("KalmanEstimator needs at least one probe")
+        for probe in probes:
+            shape = jnp.shape(probe)
+            if shape != (model.n_total,):
+                raise ValueError(
+                    f"a probe is a stacked command of length {model.n_total}, "
+                    f"got shape {shape}; place a single mirror's probe with "
+                    "DarkZoneModel.embed_command"
+                )
         return cls(
             filter=KalmanFieldEstimator.init(
                 model.stack_weights.shape[0],
@@ -498,7 +520,7 @@ class KalmanEstimator(AbstractEstimator):
                 process_noise=process_noise,
                 measurement_noise=measurement_noise,
             ),
-            probes=tuple(probes),
+            probes=probes,
             step_index=0,
             last_command=jnp.zeros(model.n_total),
         )

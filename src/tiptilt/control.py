@@ -741,10 +741,17 @@ def close_dark_hole(plant, model, controller, estimator, *, n_steps, key=None):
             not a ``Plant``, ``DarkZoneModel``, ``AbstractController`` or
             ``AbstractEstimator``.
         ValueError: If the plant and the model do not split the command alike
-            or do not share a focal grid.
+            or do not share a focal grid, or if the plant carries a drift law
+            (a dig never advances the drift; use ``maintain_dark_hole``).
     """
     require_float64("close_dark_hole", plant, model, controller, estimator)
     _check_loop_objects(plant, model, controller, estimator)
+    if plant.drift is not None:
+        raise ValueError(
+            "close_dark_hole does not advance a plant's drift law, so the dig "
+            "would score the undrifted plant; use maintain_dark_hole to run a "
+            "drifting plant, or build the plant for the dig without drift="
+        )
     relinearize = getattr(controller, "relinearize", None)
     command0 = jnp.zeros(model.n_total)
 

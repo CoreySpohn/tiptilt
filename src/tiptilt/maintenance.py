@@ -238,6 +238,7 @@ def maintained_residual_field(
         ValueError: If the plant has no drift law.
     """
     require_float64("maintained_residual_field", plant, model, controller, estimator)
+    _check_loop_objects(plant, model, controller, estimator)
     if plant.drift is None:
         raise ValueError(
             "maintained_residual_field needs a plant built with a drift law"

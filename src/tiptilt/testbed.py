@@ -157,6 +157,11 @@ def _oracle(model, p):
 
 def _probes(model, p):
     """The scenario probes as stacked commands on the model's first mirror."""
+    if "probe_dm" in p:
+        raise ValueError(
+            "probe_dm is no longer read: put each probe on its mirror with "
+            "DarkZoneModel.embed_command and give the stacked probes in 'probes'"
+        )
     if p.get("probes") is None:
         raise ValueError("a probing estimator requires probes")
     return tuple(model.embed_command(probe, model.indices[0]) for probe in p["probes"])
@@ -323,7 +328,7 @@ def _run_maintain(scenario, spec):
         p["path"],
         p["dm_indices"],
         p["mask"],
-        jacobian_field=p["input_field"],
+        jacobian_field=p.get("model_field") or p["input_field"],
         operating_point=p.get("command0"),
     )
     command, history = maintain_dark_hole(

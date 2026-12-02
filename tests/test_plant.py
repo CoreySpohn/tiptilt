@@ -99,7 +99,7 @@ def test_intensity_is_the_modulus_squared_of_the_field_through_the_detector():
         detector=lambda image, key: image + 1.0,
     )
     np.testing.assert_array_equal(
-        np.asarray(noisy.intensity(command)),
+        np.asarray(noisy.intensity(command, key=jax.random.key(0))),
         np.asarray(jnp.abs(plant.field(command)) ** 2 + 1.0),
     )
 

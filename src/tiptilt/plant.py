@@ -109,6 +109,18 @@ class Plant(eqx.Module):
     drift: object = None
     drift_stage: int | None = eqx.field(static=True, default=None)
 
+    def __check_init__(self):
+        """Refuse a structurally invalid object at construction."""
+        if (self.drift is None) != (self.drift_stage is None):
+            raise ValueError("drift and drift_stage must be given together")
+        if self.drift_stage is not None and not isinstance(
+            self.path.stages[self.drift_stage].op, PhaseScreen
+        ):
+            raise TypeError(
+                f"drift_stage {self.drift_stage} is not a PhaseScreen; got "
+                f"{type(self.path.stages[self.drift_stage].op).__name__}"
+            )
+
     @classmethod
     def build(
         cls,
@@ -142,15 +154,6 @@ class Plant(eqx.Module):
         """
         require_float64("Plant.build", path, input_field)
         indices, split_points = command_layout(path, dm_indices)
-        if (drift is None) != (drift_stage is None):
-            raise ValueError("drift and drift_stage must be given together")
-        if drift_stage is not None and not isinstance(
-            path.stages[drift_stage].op, PhaseScreen
-        ):
-            raise TypeError(
-                f"drift_stage {drift_stage} is not a PhaseScreen; got "
-                f"{type(path.stages[drift_stage].op).__name__}"
-            )
         return cls(
             path=path,
             input_field=input_field,
@@ -204,8 +207,16 @@ class Plant(eqx.Module):
 
         Passed through the plant's detector when it has one (``key`` then
         seeds the noise).
+
+        Raises:
+            ValueError: If the plant has a detector and no ``key`` is given.
         """
         image = jnp.abs(self._focal(command)) ** 2
         if self.detector is None:
             return image
+        if key is None:
+            raise ValueError(
+                "this plant has a detector; pass key= (to the driver or to "
+                "Plant.intensity)"
+            )
         return self.detector(image, key)
