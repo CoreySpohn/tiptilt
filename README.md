@@ -145,11 +145,6 @@ sampling = cp.build_sampling(observatory, exposure, scene=scene)
 rates = cp.expected(scene, observatory, exposure, sampling=sampling)
 ```
 
-## Moving from 2.x
-
-Every speckle field now takes a required `epoch=`. See
-[Moving from 2.x](https://github.com/CoreySpohn/tiptilt/blob/main/docs/migration.md).
-
 ## Layout
 
 - `src/tiptilt/` -- the package.

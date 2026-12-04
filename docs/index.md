@@ -37,6 +37,5 @@ that `epoch_d` was measured from.
 ```{toctree}
 :maxdepth: 1
 
-Moving from 2.x <migration>
 API reference <autoapi/index>
 ```
