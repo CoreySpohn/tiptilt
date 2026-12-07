@@ -414,7 +414,7 @@ def correlated_drift_field(
     weights = jnp.asarray(2.0 * power / total)
     amplitudes, phases = _draw_correlated_spectrum(covariance, key, weights)
     return AnalyticSpeckleField(
-        response,
+        response=response,
         amplitudes=amplitudes,
         frequencies_hz=frequencies,
         phases=phases,
@@ -508,7 +508,7 @@ def grouped_drift_field(
     if np.all(frequencies == frequencies[:1]):
         frequencies = frequencies[0]
     return AnalyticSpeckleField(
-        response,
+        response=response,
         amplitudes=amplitudes,
         frequencies_hz=_stored_frequencies(frequencies),
         phases=phases,
@@ -610,7 +610,7 @@ def correlated_channel_fields(
             amplitudes = jnp.concatenate([shared_amp, local_amp], axis=0)
             phases = jnp.concatenate([shared_phase, local_phase], axis=0)
         fields[name] = AnalyticSpeckleField(
-            FocalResponse(
+            response=FocalResponse(
                 channel.e_nom,
                 g,
                 channel.grid,
