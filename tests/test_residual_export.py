@@ -6,7 +6,6 @@ import numpy as np
 import pytest
 from hwoutils.constants import d2s, s2d
 from hwoutils.epoch import Epoch
-from optixstuff import OUT_OF_LINEAR_RANGE
 from optixstuff.grids import Frame, PixelGrid
 from optixstuff.speckle import AbstractSpeckleField
 from physicaloptix import (
@@ -184,10 +183,6 @@ def test_seam_contract_and_closed_beats_open():
     )
     assert isinstance(closed, AbstractSpeckleField)
     late = (COMMON["n_steps"] - 1) * COMMON["dt_s"]
-    # The exported tangent has no remainder bound, so it is never in range.
-    assert closed.realize(wavelength_nm=WL, elapsed_s=late).status == (
-        OUT_OF_LINEAR_RANGE
-    )
     d_closed = closed.realize(wavelength_nm=WL, elapsed_s=late).image.data
     d_open = opened.realize(wavelength_nm=WL, elapsed_s=late).image.data
     assert d_closed.shape == d_open.shape and bool(jnp.all(jnp.isfinite(d_closed)))

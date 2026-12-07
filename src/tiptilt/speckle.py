@@ -43,7 +43,7 @@ replays::
 Every field returns the status word of each realization with its image. A
 field is in its linear range only where its response carries a remainder
 record that bounds the displacement within the tolerance; a response with no
-record, such as a replayed tangent, reports ``OUT_OF_LINEAR_RANGE``. tiptilt
+record, such as a replayed tangent, reports ``NO_LINEAR_BOUND``. tiptilt
 itself reads no word: the renderer that turns a field into rates merges it.
 """
 
@@ -580,7 +580,7 @@ def correlated_channel_fields(
         realization reports whether its displacement stays in the bounded
         linear range. A channel with local modes, or a channel ``mcl`` gave
         no record, carries none, and its realizations report
-        ``OUT_OF_LINEAR_RANGE``.
+        ``NO_LINEAR_BOUND``.
 
     Raises:
         ValueError: If a covariance does not match its modes or the shared

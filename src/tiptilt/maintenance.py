@@ -28,7 +28,7 @@ import jax.numpy as jnp
 from hwoutils.constants import s2d
 from hwoutils.leaves import as_float_leaf
 from hwoutils.precision import require_float64
-from optixstuff import FocalResponse, FramePlan, Rates
+from optixstuff import FocalResponse, FramePlan, Rates, SelectedInstrument
 from optixstuff.spectral import Quadrature
 
 from tiptilt._loop import _closed_loop
@@ -54,19 +54,40 @@ def make_detector(
     Photon budgets stay a separate metric
     axis.
 
+    With a selected instrument the image electrons pass through its
+    ``detector_frame``, so installed pixel records and the pixel response
+    reach the drawn frame. The normalization stays the detector yield of one
+    pixel: a charge-conserving response blurs the image, as the sensor would.
+
     Args:
         flux: Photons/s per unit normalized intensity (the star brightness).
         exposure_time: Exposure seconds per frame in the single sensor band.
-        detector_model: Detector or GaussianDetector with readout noise.
+        detector_model: Detector or GaussianDetector with readout noise, or a
+            selected instrument holding one.
         wavelength_nm: Sensor wavelength at which detector yield is evaluated.
         reference_peak: The intensity that corresponds to unit normalized
             image (e.g. the telescope PSF peak).
 
     Returns:
         ``callable(image, key) -> image`` in the same normalized units.
+
+    Raises:
+        ValueError: If a bare detector has a pixel response installed, which
+            raw electrons would skip.
     """
+    selected = (
+        detector_model if isinstance(detector_model, SelectedInstrument) else None
+    )
+    if selected is not None:
+        detector_model = selected.detector
+    elif detector_model.pixel_response is not None:
+        raise ValueError(
+            "raw electron rates skip the installed pixel response: pass the "
+            "SelectedInstrument so the frame goes through detector_frame"
+        )
     quadrature = Quadrature.monochromatic(wavelength_nm)
     plan = FramePlan(exposure_time, 1)
+    # The yield of one pixel sets the normalization; it is not a detector image.
     unit_rates = detector_model.electrons(
         Rates(quadrature, "photon", star_leakage=jnp.full((1, 1), flux))
     )
@@ -84,6 +105,8 @@ def make_detector(
             star_leakage=jnp.maximum(image / reference_peak, 0.0)[None, None] * flux,
         )
         rates = detector_model.electrons(photons)
+        if selected is not None:
+            rates = selected.detector_frame(rates)
         counts = detector_model.draw(key, rates, plan)[0] - background[0]
         return reference_peak * counts / scale
 
@@ -234,7 +257,7 @@ def maintained_residual_field(
         ``(field, contrast_history)``: the ``TabulatedSpeckleField`` and the
         maintenance loop's true dark-zone contrast per frame. The field's
         response has no remainder record (its sensitivity is an unbounded
-        tangent), so its realizations report ``OUT_OF_LINEAR_RANGE``; the
+        tangent), so its realizations report ``NO_LINEAR_BOUND``; the
         contrast history is from exact propagation and needs no word.
 
     Raises:

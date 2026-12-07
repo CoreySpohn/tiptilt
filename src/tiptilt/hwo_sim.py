@@ -52,7 +52,7 @@ from jax.typing import ArrayLike
 from jaxtyping import Array
 from optixstuff.grids import Frame, Image, Measure, PixelGrid
 from optixstuff.speckle import AbstractSpeckleField, SpeckleRealization
-from optixstuff.status import OUT_OF_LINEAR_RANGE
+from optixstuff.status import NO_LINEAR_BOUND
 
 from ._table_clock import _TableClock
 
@@ -821,7 +821,7 @@ class HwoSimSpeckleField(AbstractSpeckleField):
         pixel. There is no data outside the dark zone; the array holds 0.0
         there and :meth:`data_mask` is False. The delivered sensitivities are
         a linearization with no bound on its remainder, so the status word is
-        ``OUT_OF_LINEAR_RANGE``, with ``NONFINITE`` for a nonfinite pixel.
+        ``NO_LINEAR_BOUND``, with ``NONFINITE`` for a nonfinite pixel.
         """
         index = self._wavelength_index(wavelength_nm)
         e_nom = self._plane(self.e_nom, index)
@@ -837,4 +837,4 @@ class HwoSimSpeckleField(AbstractSpeckleField):
             Measure.integral(),
             "stellar_flux_fraction",
         )
-        return SpeckleRealization(image, OUT_OF_LINEAR_RANGE)
+        return SpeckleRealization(image, NO_LINEAR_BOUND)

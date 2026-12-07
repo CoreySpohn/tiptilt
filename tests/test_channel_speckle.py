@@ -7,7 +7,12 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from hwoutils.epoch import Epoch
-from optixstuff import OUT_OF_LINEAR_RANGE, FocalResponse, LinearRemainder
+from optixstuff import (
+    NO_LINEAR_BOUND,
+    OUT_OF_LINEAR_RANGE,
+    FocalResponse,
+    LinearRemainder,
+)
 from optixstuff.grids import Frame, PixelGrid
 from physicaloptix import ChannelLinearization, MultiChannelLinearization
 
@@ -248,9 +253,9 @@ class TestCorrelatedChannelFields:
         Channel ``a`` carries a bounded record and ``b`` none. With a tolerance
         far above the bound of the drawn displacements, ``a`` reports zero at
         the record's wavelength and the range bit elsewhere; with no tolerance
-        it reports the range bit, as does ``b`` with any tolerance. A channel
-        with local modes appended leaves the record's modes, so it reports the
-        range bit too. Exact.
+        it reports the range bit. ``b`` reports NO_LINEAR_BOUND with any
+        tolerance, and so does a channel with local modes appended, which
+        leaves the record's modes and so carries none. Exact.
         """
         mcl = _synthetic_mcl(jax.random.PRNGKey(0))
         record = LinearRemainder.from_basis(
@@ -284,10 +289,10 @@ class TestCorrelatedChannelFields:
         out = OUT_OF_LINEAR_RANGE
         loose = words(1e6)
         np.testing.assert_array_equal(loose["a"], [[0, 0], [out, out]])
-        np.testing.assert_array_equal(loose["b"], out)
+        np.testing.assert_array_equal(loose["b"], NO_LINEAR_BOUND)
         np.testing.assert_array_equal(words(None)["a"], out)
         local = {"a": (mcl["a"].g_shared[:1], jnp.eye(1))}
-        np.testing.assert_array_equal(words(1e6, local)["a"], out)
+        np.testing.assert_array_equal(words(1e6, local)["a"], NO_LINEAR_BOUND)
 
 
 class TestTabulatedEpsAccessor:

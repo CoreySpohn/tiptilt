@@ -8,7 +8,7 @@ import pytest
 from astropy.io import fits
 from hwoutils.epoch import Epoch
 from hwoutils.numerics import roundoff, sum_roundoff
-from optixstuff import OUT_OF_LINEAR_RANGE
+from optixstuff import NO_LINEAR_BOUND, NONFINITE
 from optixstuff.grids import Frame, Measure, PixelGrid
 from optixstuff.speckle import AbstractSpeckleField
 
@@ -392,6 +392,23 @@ class TestHwoSimSpeckleField:
     def test_is_a_speckle_field(self, delivery):
         assert isinstance(_field(delivery, **_sinusoid()), AbstractSpeckleField)
 
+    def test_hwo_sim_realize_reports_no_linear_bound(self, delivery):
+        """Fails if a delivered sensitivity reports a valid or curable word.
+
+        The delivered sensitivities carry no remainder bound, so every
+        realization reports NO_LINEAR_BOUND, never OUT_OF_LINEAR_RANGE, which
+        a smaller step could cure; a nonfinite time adds NONFINITE. Exact.
+
+        Args:
+            delivery: Synthetic linearized field.
+        """
+        field = _field(delivery, **_tabulated())
+        assert field.realize(wavelength_nm=552.0, elapsed_s=100.0).status == (
+            NO_LINEAR_BOUND
+        )
+        nan = field.realize(wavelength_nm=552.0, elapsed_s=float("nan"))
+        assert nan.status == NO_LINEAR_BOUND | NONFINITE
+
     def test_realize_is_the_linear_model_excess_on_the_dark_zone(self, delivery, grid):
         """Allow two dot-product roundings per mode and eight for intensity and scale.
 
@@ -405,8 +422,6 @@ class TestHwoSimSpeckleField:
         field = _field(delivery, **_tabulated())
         np.testing.assert_array_equal(field.spectral_breaks_nm(), [525.0, 575.0])
         image = field.realize(wavelength_nm=552.0, elapsed_s=100.0)
-        # The delivered sensitivities carry no remainder bound.
-        assert image.status == OUT_OF_LINEAR_RANGE
         assert image.image.grid == delivery["grid"]
         assert image.image.measure == Measure.integral()
         assert image.image.quantity == "stellar_flux_fraction"

@@ -12,6 +12,7 @@ from hwoutils.epoch import Epoch
 from hwoutils.numerics import eps
 from hwoutils.testing import ulps
 from optixstuff import (
+    NO_LINEAR_BOUND,
     ConstantThroughput,
     Detector,
     Instrument,
@@ -29,15 +30,6 @@ from tiptilt.maintenance import maintained_residual_field
 from tiptilt.speckle import TabulatedSpeckleField
 
 pytestmark = pytest.mark.float64_only(reason="replay of controlled residuals")
-
-# The pinned coronagraphoto renderer reads ``realize`` as a bare Image. Until
-# it takes the SpeckleRealization and merges its word into Rates.status, every
-# render of a field fails; strict, so the marks go once the renderer adopts it.
-_RENDERER_READS_A_BARE_IMAGE = pytest.mark.xfail(
-    raises=AttributeError,
-    strict=True,
-    reason="the pinned coronagraphoto renderer reads speckle realize() as an Image",
-)
 
 SCENE_EPOCH = Epoch(2451545.0)
 HARDWARE_EPOCH = Epoch(2451552.0)  # seven days after the scene epoch
@@ -252,7 +244,31 @@ def _event_d(k):
     return OFFSET_D + k * s2d
 
 
-@_RENDERER_READS_A_BARE_IMAGE
+def test_maintained_residual_reports_no_linear_bound(world):
+    """Fails if a maintained residual reports a valid or curable word.
+
+    Its response is the loop's tangent with no remainder record, closed or
+    open loop, so every realization reports NO_LINEAR_BOUND and never
+    OUT_OF_LINEAR_RANGE, which a smaller step could cure. Exact.
+    """
+    for name in ("closed", "open"):
+        words = world[name].realize(wavelength_nm=WL, elapsed_s=TIMES_S).status
+        np.testing.assert_array_equal(words, NO_LINEAR_BOUND)
+
+
+def test_replay_rates_carry_the_word(world):
+    """Fails if the renderer drops the speckle word or changes a pixel for it.
+
+    ``expected`` merges the field's NO_LINEAR_BOUND into ``Rates.status``,
+    in the detector frame, and the render without the field carries zero.
+    Exact.
+    """
+    with_field, without, _ = _replay(world, world["closed"], _event_d(2))
+    assert int(with_field.status) == NO_LINEAR_BOUND
+    assert int(without.status) == 0
+    assert with_field.frame == without.frame == "detector"
+
+
 def test_replay_matches_the_propagated_field_across_the_selection_boundary(world):
     """Fails if the replay changes the sign, scale, clock or yield of the residual.
 
@@ -295,7 +311,6 @@ def test_replay_matches_the_propagated_field_across_the_selection_boundary(world
     assert peak > 1e6 * float(np.max(bound))
 
 
-@_RENDERER_READS_A_BARE_IMAGE
 def test_clock_follows_the_field_epoch_not_the_scene(world):
     """Fails if the speckle is clocked on the scene epoch or reads ``epoch_d`` twice.
 
@@ -340,7 +355,6 @@ def test_clock_follows_the_field_epoch_not_the_scene(world):
     )
 
 
-@_RENDERER_READS_A_BARE_IMAGE
 def test_constructed_antiphase_pixel_is_below_the_floor(world):
     """Fails if the speckle term replaces the floor or is clipped at zero excess.
 
@@ -368,7 +382,6 @@ def test_constructed_antiphase_pixel_is_below_the_floor(world):
     )
 
 
-@_RENDERER_READS_A_BARE_IMAGE
 def test_closed_loop_replay_is_below_open_loop_in_the_dark_hole(world):
     """Fails if the replay drops the controller's conditioning of the residual.
 
@@ -400,7 +413,6 @@ def test_closed_loop_replay_is_below_open_loop_in_the_dark_hole(world):
     assert rendered[0] < rendered[1]
 
 
-@_RENDERER_READS_A_BARE_IMAGE
 def test_strict_support_zeroes_beyond_the_field_and_static_keeps_the_floor(world):
     """Fails if the support rule ignores the speckle field's footprint.
 
