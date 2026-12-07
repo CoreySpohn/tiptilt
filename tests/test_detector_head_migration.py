@@ -19,9 +19,11 @@ def test_src_reads_no_removed_detector_interface():
         r"\.photon_counting\b|ReparameterizedDetector|\.fisher_root\(|"
         r"\.log_prob\s+is\b"
     )
+    files = list(SRC.rglob("*.py"))
+    assert files
     hits = [
         f"{path.relative_to(SRC)}:{number}"
-        for path in SRC.rglob("*.py")
+        for path in files
         for number, line in enumerate(path.read_text().splitlines(), 1)
         if pattern.search(line)
     ]
