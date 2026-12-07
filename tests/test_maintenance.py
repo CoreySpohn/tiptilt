@@ -5,6 +5,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from hwoutils.constants import d2s
+from optixstuff import GaussianDetector
 from optixstuff.grids import Frame, PixelGrid
 from physicaloptix import (
     Field,
@@ -13,7 +14,6 @@ from physicaloptix import (
     OpticalPath,
     PhaseScreen,
     PlaneKind,
-    ReparameterizedDetector,
     Stage,
 )
 
@@ -207,9 +207,7 @@ class TestMakeDetector:
             wavelength_nm=500.0,
             flux=1e4,
             reference_peak=1.0,
-            detector_model=ReparameterizedDetector(
-                pixel_scale_arcsec=0.01, shape=image.shape
-            ),
+            detector_model=GaussianDetector(pixel_scale_arcsec=0.01, shape=image.shape),
         )
         keys = jax.random.split(jax.random.PRNGKey(0), 400)
         draws = jnp.stack([detector(image, k) for k in keys])
@@ -222,16 +220,12 @@ class TestMakeDetector:
         dim = make_detector(
             wavelength_nm=500.0,
             flux=1e3,
-            detector_model=ReparameterizedDetector(
-                pixel_scale_arcsec=0.01, shape=image.shape
-            ),
+            detector_model=GaussianDetector(pixel_scale_arcsec=0.01, shape=image.shape),
         )
         bright = make_detector(
             wavelength_nm=500.0,
             flux=1e6,
-            detector_model=ReparameterizedDetector(
-                pixel_scale_arcsec=0.01, shape=image.shape
-            ),
+            detector_model=GaussianDetector(pixel_scale_arcsec=0.01, shape=image.shape),
         )
         keys = jax.random.split(jax.random.PRNGKey(1), 200)
         std_dim = float(jnp.std(jnp.stack([dim(image, k) for k in keys])))

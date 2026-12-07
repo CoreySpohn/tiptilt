@@ -57,7 +57,7 @@ def make_detector(
     Args:
         flux: Photons/s per unit normalized intensity (the star brightness).
         exposure_time: Exposure seconds per frame in the single sensor band.
-        detector_model: Detector or ReparameterizedDetector with readout noise.
+        detector_model: Detector or GaussianDetector with readout noise.
         wavelength_nm: Sensor wavelength at which detector yield is evaluated.
         reference_peak: The intensity that corresponds to unit normalized
             image (e.g. the telescope PSF peak).
