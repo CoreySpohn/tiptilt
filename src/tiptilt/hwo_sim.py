@@ -51,7 +51,8 @@ from hwoutils.precision import like
 from jax.typing import ArrayLike
 from jaxtyping import Array
 from optixstuff.grids import Frame, Image, Measure, PixelGrid
-from optixstuff.speckle import AbstractSpeckleField
+from optixstuff.speckle import AbstractSpeckleField, SpeckleRealization
+from optixstuff.status import OUT_OF_LINEAR_RANGE
 
 from ._table_clock import _TableClock
 
@@ -813,12 +814,14 @@ class HwoSimSpeckleField(AbstractSpeckleField):
         *,
         wavelength_nm: ArrayLike,
         elapsed_s: ArrayLike = 0.0,
-    ) -> Image:
+    ) -> SpeckleRealization:
         """Wavefront-error-induced excess over the static floor.
 
         Returns ``|E_nom + G eps(t)|^2 - |E_nom|^2`` as flux fraction per
         pixel. There is no data outside the dark zone; the array holds 0.0
-        there and :meth:`data_mask` is False.
+        there and :meth:`data_mask` is False. The delivered sensitivities are
+        a linearization with no bound on its remainder, so the status word is
+        ``OUT_OF_LINEAR_RANGE``, with ``NONFINITE`` for a nonfinite pixel.
         """
         index = self._wavelength_index(wavelength_nm)
         e_nom = self._plane(self.e_nom, index)
@@ -827,10 +830,11 @@ class HwoSimSpeckleField(AbstractSpeckleField):
             gain.dtype
         )
         delta = 2.0 * jnp.real(jnp.conj(e_nom) * delta_e) + jnp.abs(delta_e) ** 2
-        return Image(
+        image = Image(
             self._scatter(delta.real) * self.contrast_to_flux_fraction,
             self.grid,
             (),
             Measure.integral(),
             "stellar_flux_fraction",
         )
+        return SpeckleRealization(image, OUT_OF_LINEAR_RANGE)

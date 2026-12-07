@@ -232,7 +232,10 @@ def maintained_residual_field(
 
     Returns:
         ``(field, contrast_history)``: the ``TabulatedSpeckleField`` and the
-        maintenance loop's true dark-zone contrast per frame.
+        maintenance loop's true dark-zone contrast per frame. The field's
+        response has no remainder record (its sensitivity is an unbounded
+        tangent), so its realizations report ``OUT_OF_LINEAR_RANGE``; the
+        contrast history is from exact propagation and needs no word.
 
     Raises:
         ValueError: If the plant has no drift law.
@@ -282,6 +285,7 @@ def maintained_residual_field(
     # here rather than asked of the caller: realized maps are per-pixel flux
     # fractions of the pre-coronagraph input energy.
     output, _ = plant.path.propagate(input_field)
+    # No record: the sensitivity is a jacfwd tangent with no remainder bound.
     response = FocalResponse(
         e_nom,
         sensitivity,
@@ -289,6 +293,7 @@ def maintained_residual_field(
         input_field.energy(),
         output.grid.frame.reference_wavelength_nm,
         wavelength_law="opd",
+        remainder=None,
     )
     field = TabulatedSpeckleField(
         response, times_s, eps_table, epoch=epoch, epoch_d=epoch_d

@@ -8,6 +8,7 @@ import pytest
 from astropy.io import fits
 from hwoutils.epoch import Epoch
 from hwoutils.numerics import roundoff, sum_roundoff
+from optixstuff import OUT_OF_LINEAR_RANGE
 from optixstuff.grids import Frame, Measure, PixelGrid
 from optixstuff.speckle import AbstractSpeckleField
 
@@ -404,10 +405,12 @@ class TestHwoSimSpeckleField:
         field = _field(delivery, **_tabulated())
         np.testing.assert_array_equal(field.spectral_breaks_nm(), [525.0, 575.0])
         image = field.realize(wavelength_nm=552.0, elapsed_s=100.0)
-        assert image.grid == delivery["grid"]
-        assert image.measure == Measure.integral()
-        assert image.quantity == "stellar_flux_fraction"
-        out = np.asarray(image.data)
+        # The delivered sensitivities carry no remainder bound.
+        assert image.status == OUT_OF_LINEAR_RANGE
+        assert image.image.grid == delivery["grid"]
+        assert image.image.measure == Measure.integral()
+        assert image.image.quantity == "stellar_flux_fraction"
+        out = np.asarray(image.image.data)
         e = delivery["E0"][1]
         g = delivery["G"][1].reshape(e.size, -1)
         coeffs = np.asarray(_tabulated()["drift_coefficients"][1]).ravel()
@@ -422,7 +425,7 @@ class TestHwoSimSpeckleField:
         # The data mask is the delivery's own dark zone, not the array: a field
         # that reported its array would let a consumer support the zero fill.
         mask = np.asarray(field.data_mask())
-        assert mask.dtype == bool and mask.shape == image.grid.shape
+        assert mask.dtype == bool and mask.shape == image.image.grid.shape
         np.testing.assert_array_equal(mask, dark_zone)
 
     def test_decomposition_sums_to_realize(self, delivery):
@@ -433,7 +436,7 @@ class TestHwoSimSpeckleField:
         """
         field = _field(delivery, **_sinusoid())
         cross, quad = field.decompose_delta(wavelength_nm=500.0, elapsed_s=40.0)
-        total = field.realize(wavelength_nm=500.0, elapsed_s=40.0).data
+        total = field.realize(wavelength_nm=500.0, elapsed_s=40.0).image.data
         assert np.all(
             np.abs(cross + quad - total) <= roundoff(abs(cross) + quad, n_ops=3)
         )
@@ -517,9 +520,11 @@ class TestHwoSimSpeckleField:
         """
         field = _field(delivery, **_tabulated())
         jitted = eqx.filter_jit(
-            lambda f, t: f.realize(wavelength_nm=550.0, elapsed_s=t).data
+            lambda f, t: f.realize(wavelength_nm=550.0, elapsed_s=t).image.data
         )
-        eager = np.asarray(field.realize(wavelength_nm=550.0, elapsed_s=150.0).data)
+        eager = np.asarray(
+            field.realize(wavelength_nm=550.0, elapsed_s=150.0).image.data
+        )
         bound_coeff = np.max(
             abs(np.asarray(field.drift_coefficients)[1:]), axis=0
         ).ravel()

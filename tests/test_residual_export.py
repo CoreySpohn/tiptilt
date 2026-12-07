@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 from hwoutils.constants import d2s, s2d
 from hwoutils.epoch import Epoch
+from optixstuff import OUT_OF_LINEAR_RANGE
 from optixstuff.grids import Frame, PixelGrid
 from optixstuff.speckle import AbstractSpeckleField
 from physicaloptix import (
@@ -143,7 +144,9 @@ def test_realized_field_matches_direct_propagation():
     halo = eqx.tree_at(
         lambda f: f.response.e_nom, residual, jnp.zeros_like(residual.response.e_nom)
     )
-    blue, red = halo.realize(wavelength_nm=jnp.array([WL, 2 * WL]), elapsed_s=3.0).data
+    blue, red = halo.realize(
+        wavelength_nm=jnp.array([WL, 2 * WL]), elapsed_s=3.0
+    ).image.data
     assert float(blue.sum()) > 0.0
     np.testing.assert_allclose(red, 0.25 * blue, rtol=1e-12, atol=0)
     for k in (0, 3, 5):
@@ -161,7 +164,9 @@ def test_realized_field_matches_direct_propagation():
         direct = jnp.abs(out.data) ** 2 * out.grid.pixel_area / norm
         linear = (
             jnp.abs(residual.response.e_nom) ** 2 * residual.grid.pixel_area / norm
-            + residual.realize(wavelength_nm=WL, elapsed_s=k * COMMON["dt_s"]).data
+            + residual.realize(
+                wavelength_nm=WL, elapsed_s=k * COMMON["dt_s"]
+            ).image.data
         )
         err = jnp.linalg.norm(linear - direct) / jnp.linalg.norm(direct)
         assert float(err) < 1e-3, f"frame {k}: rel err {float(err):.2e}"
@@ -179,8 +184,12 @@ def test_seam_contract_and_closed_beats_open():
     )
     assert isinstance(closed, AbstractSpeckleField)
     late = (COMMON["n_steps"] - 1) * COMMON["dt_s"]
-    d_closed = closed.realize(wavelength_nm=WL, elapsed_s=late).data
-    d_open = opened.realize(wavelength_nm=WL, elapsed_s=late).data
+    # The exported tangent has no remainder bound, so it is never in range.
+    assert closed.realize(wavelength_nm=WL, elapsed_s=late).status == (
+        OUT_OF_LINEAR_RANGE
+    )
+    d_closed = closed.realize(wavelength_nm=WL, elapsed_s=late).image.data
+    d_open = opened.realize(wavelength_nm=WL, elapsed_s=late).image.data
     assert d_closed.shape == d_open.shape and bool(jnp.all(jnp.isfinite(d_closed)))
     # the seam carries the controller conditioning: closed-loop residual
     # energy in the hole is far below open loop

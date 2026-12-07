@@ -39,6 +39,12 @@ replays::
         e_nom, G, grid, e_in, grid.frame.reference_wavelength_nm, wavelength_law="opd"
     )
     field = TabulatedSpeckleField(response, times_s, eps)
+
+Every field returns the status word of each realization with its image. A
+field is in its linear range only where its response carries a remainder
+record that bounds the displacement within the tolerance; a response with no
+record, such as a replayed tangent, reports ``OUT_OF_LINEAR_RANGE``. tiptilt
+itself reads no word: the renderer that turns a field into rates merges it.
 """
 
 import warnings
@@ -527,6 +533,7 @@ def correlated_channel_fields(
     local=None,
     epoch,
     epoch_d=0.0,
+    tolerance=None,
 ):
     """Correlated per-channel speckle fields from one shared-mode draw.
 
@@ -563,9 +570,17 @@ def correlated_channel_fields(
         epoch_d: Days from ``epoch`` mapping to ``time_s = 0``. Default 0.0. The
             renderer passes days on ``epoch`` obtained from the event with
             ``Exposure.on_epoch``.
+        tolerance: Maximum normalized field remainder allowed for each
+            realized displacement, read with the channel's remainder record.
+            None (the default) allows none, so only an exact law is in range.
 
     Returns:
-        A dict mapping each channel name to an ``AnalyticSpeckleField``.
+        A dict mapping each channel name to an ``AnalyticSpeckleField``. A
+        channel's response carries its remainder record from ``mcl``, so each
+        realization reports whether its displacement stays in the bounded
+        linear range. A channel with local modes, or a channel ``mcl`` gave
+        no record, carries none, and its realizations report
+        ``OUT_OF_LINEAR_RANGE``.
 
     Raises:
         ValueError: If a covariance does not match its modes or the shared
@@ -594,6 +609,7 @@ def correlated_channel_fields(
         channel = mcl[name]
         g = channel.g_shared
         amplitudes, phases = shared_amp, shared_phase
+        record = channel.remainder
         if local is not None and name in local:
             g_local, covariance_local = local[name]
             g_local = jnp.asarray(g_local)
@@ -607,6 +623,9 @@ def correlated_channel_fields(
                 covariance_local, jax.random.fold_in(key_locals, i), weights
             )
             g = jnp.concatenate([g, g_local], axis=0)
+            # The record bounds the shared modes only; the appended local
+            # modes have no bound, so this channel's law is unbounded.
+            record = None
             amplitudes = jnp.concatenate([shared_amp, local_amp], axis=0)
             phases = jnp.concatenate([shared_phase, local_phase], axis=0)
         fields[name] = AnalyticSpeckleField(
@@ -617,6 +636,8 @@ def correlated_channel_fields(
                 mcl.input_energy,
                 mcl.wavelength_nm,
                 wavelength_law=mcl.kind,
+                remainder=record,
+                tolerance=tolerance,
             ),
             amplitudes=amplitudes,
             frequencies_hz=frequencies,

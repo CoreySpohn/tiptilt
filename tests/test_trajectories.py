@@ -676,8 +676,8 @@ class TestFeedsATabulatedField:
             eps_table,
             epoch=EPOCH,
         )
-        early = field.realize(wavelength_nm=500.0, elapsed_s=0.0).data
-        late = field.realize(wavelength_nm=500.0, elapsed_s=3000.0).data
+        early = field.realize(wavelength_nm=500.0, elapsed_s=0.0).image.data
+        late = field.realize(wavelength_nm=500.0, elapsed_s=3000.0).image.data
         assert early.shape == (ny, nx)
         assert jnp.all(jnp.isfinite(late))
         assert not jnp.allclose(early, late)
@@ -903,10 +903,12 @@ class TestExposureAveragingOnARealField:
         times = jnp.asarray(np.linspace(0.0, 400.0, 41))
         eps = ou_trajectory(jnp.eye(2), 60.0, key=jax.random.PRNGKey(0), times_s=times)
         field = self._field(times, eps)
-        got = field.realize_average(wavelength_nm=600.0, exposure_s=100.0, n_sub=4).data
+        got = field.realize_average(
+            wavelength_nm=600.0, exposure_s=100.0, n_sub=4
+        ).image.data
         samples = np.array(
             [
-                field.realize(wavelength_nm=600.0, elapsed_s=t).data
+                field.realize(wavelength_nm=600.0, elapsed_s=t).image.data
                 for t in (12.5, 37.5, 62.5, 87.5)
             ],
             dtype=np.float64,
@@ -934,7 +936,7 @@ class TestExposureAveragingOnARealField:
                         jnp.mean(
                             field.realize_average(
                                 wavelength_nm=600.0, exposure_s=exposure, n_sub=32
-                            ).data
+                            ).image.data
                         )
                     )
                 )

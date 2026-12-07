@@ -462,10 +462,10 @@ class TestPhysicaloptixIntegration:
             eps_table,
             epoch=EPOCH,
         )
-        out = speckle.realize(wavelength_nm=500.0, elapsed_s=50.0).data
+        out = speckle.realize(wavelength_nm=500.0, elapsed_s=50.0).image.data
         assert out.shape == (32, 32)
         assert jnp.all(jnp.isfinite(out))
-        at_zero = speckle.realize(wavelength_nm=500.0, elapsed_s=0.0).data
+        at_zero = speckle.realize(wavelength_nm=500.0, elapsed_s=0.0).image.data
         np.testing.assert_allclose(np.asarray(at_zero), 0.0, atol=1e-30)
 
 
@@ -495,11 +495,11 @@ def test_shared_law_matches_density_parent_formula(ingredients):
     image = field.realize(wavelength_nm=500.0, elapsed_s=7.0)
     envelope = np.einsum("m,myx->yx", abs(eps), abs(gain))
     scale = (2 * abs(nominal) + envelope) * envelope * normalization
-    bound = roundoff(scale, n_ops=16, dtype=image.data.dtype)
-    assert np.all(abs(np.asarray(image.data) - parent) <= bound)
-    assert image.grid == field.grid
-    assert image.measure == Measure.integral()
-    assert image.quantity == "stellar_flux_fraction"
+    bound = roundoff(scale, n_ops=16, dtype=image.image.data.dtype)
+    assert np.all(abs(np.asarray(image.image.data) - parent) <= bound)
+    assert image.image.grid == field.grid
+    assert image.image.measure == Measure.integral()
+    assert image.image.quantity == "stellar_flux_fraction"
     # A tabulated field holds data in every cell of its grid.
     assert field.data_mask() is None
 
@@ -696,7 +696,7 @@ def test_fields_run_on_their_own_clock(build, scale, precision):
     assert type(anchored).elapsed_s is AbstractSpeckleField.elapsed_s
     coefficients = eqx.filter_jit(lambda field, t: field.coefficients(elapsed_s=t))
     realize = eqx.filter_jit(
-        lambda field, t: field.realize(wavelength_nm=500.0, elapsed_s=t).data
+        lambda field, t: field.realize(wavelength_nm=500.0, elapsed_s=t).image.data
     )
     eps = float(np.finfo(precision).eps)
     floor = 8 * eps * scale
@@ -710,9 +710,9 @@ def test_fields_run_on_their_own_clock(build, scale, precision):
             compiled = coefficients(zero, t)
             np.testing.assert_array_equal(coefficients(anchored, t), compiled)
             np.testing.assert_allclose(compiled, eager, rtol=0, atol=floor)
-            image = zero.realize(wavelength_nm=500.0, elapsed_s=t).data
+            image = zero.realize(wavelength_nm=500.0, elapsed_s=t).image.data
             np.testing.assert_array_equal(
-                anchored.realize(wavelength_nm=500.0, elapsed_s=t).data, image
+                anchored.realize(wavelength_nm=500.0, elapsed_s=t).image.data, image
             )
             compiled_image = realize(zero, t)
             np.testing.assert_array_equal(realize(anchored, t), compiled_image)
@@ -746,7 +746,7 @@ def test_density_normalization_number_is_unchanged():
         jnp.array([[0.0], [1.0]]),
         epoch=EPOCH,
     )
-    value = field.realize(wavelength_nm=500.0, elapsed_s=5.0).data[0, 0]
+    value = field.realize(wavelength_nm=500.0, elapsed_s=5.0).image.data[0, 0]
     assert abs(float(value) - 0.066) <= roundoff(0.066, n_ops=8, dtype=value.dtype)
 
 

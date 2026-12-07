@@ -7,7 +7,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from hwoutils.epoch import Epoch
-from optixstuff import FocalResponse
+from optixstuff import OUT_OF_LINEAR_RANGE, FocalResponse, LinearRemainder
 from optixstuff.grids import Frame, PixelGrid
 from physicaloptix import ChannelLinearization, MultiChannelLinearization
 
@@ -77,7 +77,7 @@ class TestCorrelatedChannelFields:
             local={"a": (channel.g_shared[:1], jnp.eye(1))},
             epoch=EPOCH,
         )["a"]
-        blue, red = field.realize(wavelength_nm=jnp.array([500.0, 1000.0])).data
+        blue, red = field.realize(wavelength_nm=jnp.array([500.0, 1000.0])).image.data
         np.testing.assert_allclose(red / blue, ratio, rtol=1e-12, atol=0)
 
     def test_channel_requires_known_kind_and_matching_covariances(self):
@@ -236,8 +236,58 @@ class TestCorrelatedChannelFields:
             parent = 2 * jnp.real(jnp.conj(mcl[name].e_nom) * de) + abs(de) ** 2
             parent *= mcl[name].grid.pixel_area / _E_IN
             np.testing.assert_allclose(
-                field.realize(wavelength_nm=500.0).data, parent, rtol=1e-12, atol=1e-20
+                field.realize(wavelength_nm=500.0).image.data,
+                parent,
+                rtol=1e-12,
+                atol=1e-20,
             )
+
+    def test_channel_fields_report_the_range_word_of_their_record(self):
+        """Fails if a channel drops its remainder record or misreads the word.
+
+        Channel ``a`` carries a bounded record and ``b`` none. With a tolerance
+        far above the bound of the drawn displacements, ``a`` reports zero at
+        the record's wavelength and the range bit elsewhere; with no tolerance
+        it reports the range bit, as does ``b`` with any tolerance. A channel
+        with local modes appended leaves the record's modes, so it reports the
+        range bit too. Exact.
+        """
+        mcl = _synthetic_mcl(jax.random.PRNGKey(0))
+        record = LinearRemainder.from_basis(
+            command_law="exponential",
+            bounded=True,
+            pure_phase=True,
+            path_gain=1.0,
+            field=jnp.ones(4),
+            basis=jnp.ones((M_SHARED, 4)),
+            scale=jnp.ones(M_SHARED),
+            factor=1j,
+            wavelength_domain_nm=(500.0, 500.0),
+        )
+        mcl = replace(mcl, channels=(replace(mcl["a"], remainder=record), mcl["b"]))
+        frequencies, psd = _white_psd(8)
+        options = dict(
+            key=jax.random.PRNGKey(1), frequencies_hz=frequencies, psd=psd, epoch=EPOCH
+        )
+        wavelengths = jnp.array([500.0, 600.0])
+        times = jnp.array([0.0, 30.0])
+
+        def words(tolerance, local=None):
+            fields = correlated_channel_fields(
+                mcl, jnp.eye(M_SHARED), tolerance=tolerance, local=local, **options
+            )
+            return {
+                name: field.realize(wavelength_nm=wavelengths, elapsed_s=times).status
+                for name, field in fields.items()
+            }
+
+        out = OUT_OF_LINEAR_RANGE
+        loose = words(1e6)
+        np.testing.assert_array_equal(loose["a"], [[0, 0], [out, out]])
+        np.testing.assert_array_equal(loose["b"], out)
+        np.testing.assert_array_equal(words(None)["a"], out)
+        local = {"a": (mcl["a"].g_shared[:1], jnp.eye(1))}
+        np.testing.assert_array_equal(words(1e6, local)["a"], out)
 
 
 class TestTabulatedEpsAccessor:
@@ -290,6 +340,6 @@ class TestOptixstuffConformance:
         )
         for field in fields.values():
             assert isinstance(field, AbstractSpeckleField)
-            delta = field.realize(wavelength_nm=500.0, elapsed_s=30.0).data
+            delta = field.realize(wavelength_nm=500.0, elapsed_s=30.0).image.data
             assert delta.shape == (NPIX, NPIX)
             assert bool(jnp.all(jnp.isfinite(delta)))
