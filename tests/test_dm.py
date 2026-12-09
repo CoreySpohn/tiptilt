@@ -3,6 +3,7 @@
 import os
 import subprocess
 import sys
+from dataclasses import replace
 
 import jax
 import jax.numpy as jnp
@@ -444,6 +445,14 @@ class TestInfluenceBasisMethod:
         assert other.shape == grid.shape
         with pytest.raises(ValueError, match="step"):
             lattice.influence_basis(other)
+
+    def test_rejects_a_grid_of_another_center(self):
+        """Fails if the basis accepts a grid with a shifted optical axis."""
+        grid = PixelGrid.pupil(16)
+        lattice = ActuatorLattice.build(grid, n_across=4, pitch=0.2)
+        shifted = replace(grid, center_x=grid.center_x + 0.5)
+        with pytest.raises(ValueError, match="center"):
+            lattice.influence_basis(shifted)
 
 
 class TestActuatorDMSeams:

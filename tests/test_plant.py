@@ -5,6 +5,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from hwoutils.epoch import Epoch
+from optixstuff import FocalResponse
 from physicaloptix import Field
 
 from tiptilt import Plant, testbed
@@ -18,6 +20,7 @@ from tiptilt.sensing import (
     PairwiseEstimator,
     probe_measurement,
 )
+from tiptilt.speckle import TabulatedSpeckleField
 from tiptilt.testbed import dig_from_cold, hold_against_drift, one_dm_vs_two_dm, run
 
 pytestmark = pytest.mark.float64_only(reason="wavefront control")
@@ -302,6 +305,142 @@ def test_maintained_residual_field_refuses_a_plant_without_a_drift_law():
             dt_s=10.0,
             epoch=None,
         )
+
+
+def _tabulated_drift_loop():
+    q, model, _plant = _maintain_objects()
+    epoch = Epoch(2451545.0)
+    dt_s = q["dt_s"]
+    n_modes = q["path"].stages[q["drift_stage"]].op.command.size
+    focal, _ = q["path"].propagate(q["input_field"])
+    response = FocalResponse(
+        focal.data,
+        jnp.zeros((n_modes, *focal.data.shape), dtype=focal.data.dtype),
+        focal.grid,
+        q["input_field"].energy(),
+        focal.grid.frame.reference_wavelength_nm,
+        wavelength_law="opd",
+    )
+    modes = np.arange(1.0, n_modes + 1.0)
+    eps_table = np.stack([0.125 * modes, 0.25 * modes[::-1]])
+    # At epoch_d == 0, a dependency bug gives Python-float times a complex dtype.
+    drift = TabulatedSpeckleField(
+        response, [-0.5 * dt_s, 1.5 * dt_s], eps_table, epoch=epoch, epoch_d=1.0
+    )
+    plant = Plant.build(
+        q["path"],
+        q["input_field"],
+        q["dm_indices"],
+        drift=drift,
+        drift_stage=q["drift_stage"],
+    )
+    controller = EFCController.build(model, gain=0.5, regularization=1e-8)
+    loop = (plant, model, controller, OracleEstimator())
+    return drift, loop, dt_s
+
+
+def test_maintained_residual_field_refuses_a_drift_on_another_epoch():
+    """Fails if an epoch mismatch is accepted or the error omits the remedy."""
+    drift, loop, dt_s = _tabulated_drift_loop()
+    with pytest.raises(ValueError, match=r"Omit epoch \(it defaults to plant\.drift"):
+        maintained_residual_field(
+            *loop,
+            n_steps=2,
+            dt_s=dt_s,
+            epoch=Epoch(drift.epoch.jd1 + 1.0),
+            epoch_d=drift.epoch_d,
+        )
+
+
+def test_maintained_residual_field_accepts_the_drift_epoch_split_differently():
+    """Fails if the same instant with another jd1/jd2 split counts as a mismatch."""
+    drift, loop, dt_s = _tabulated_drift_loop()
+    same_instant = Epoch(drift.epoch.jd1 - 0.5, drift.epoch.jd2 + 0.5)
+    residual, _ = maintained_residual_field(
+        *loop, n_steps=2, dt_s=dt_s, epoch=same_instant, epoch_d=drift.epoch_d
+    )
+    assert residual.epoch == drift.epoch
+
+
+def test_maintained_residual_field_reads_the_drift_on_its_clock():
+    """Fails if either frame interpolates the drift at the wrong time."""
+    drift, loop, dt_s = _tabulated_drift_loop()
+    residual, _ = maintained_residual_field(
+        *loop, n_steps=2, dt_s=dt_s, epoch=drift.epoch, epoch_d=drift.epoch_d
+    )
+    first_knot, last_knot = np.asarray(drift.times_s)
+    first_row, last_row = np.asarray(drift.eps_table)
+    weights = (np.array([0.0, dt_s]) - first_knot) / (last_knot - first_knot)
+    expected = first_row + weights[:, None] * (last_row - first_row)
+
+    assert residual.epoch == drift.epoch
+    # tol: adding the elapsed days to epoch_d rounds before subtracting it again.
+    np.testing.assert_allclose(
+        residual.eps_table[:, : first_row.size], expected, rtol=1e-12
+    )
+
+
+def test_maintained_residual_field_defaults_to_the_drift_epoch():
+    """Fails if omitting the epoch changes the drift clock or requires an epoch."""
+    drift, loop, dt_s = _tabulated_drift_loop()
+    kwargs = dict(n_steps=2, dt_s=dt_s, epoch_d=drift.epoch_d)
+    residual, _ = maintained_residual_field(*loop, **kwargs)
+    explicit, _ = maintained_residual_field(*loop, **kwargs, epoch=drift.epoch)
+
+    assert residual.epoch == drift.epoch
+    np.testing.assert_array_equal(residual.eps_table, explicit.eps_table)
+
+
+def test_maintained_residual_field_defaults_epoch_d_with_the_epoch():
+    """Fails if omitting both clock arguments does not read the drift's own clock."""
+    drift, loop, dt_s = _tabulated_drift_loop()
+    defaulted, _ = maintained_residual_field(*loop, n_steps=2, dt_s=dt_s)
+    explicit, _ = maintained_residual_field(
+        *loop, n_steps=2, dt_s=dt_s, epoch=drift.epoch, epoch_d=drift.epoch_d
+    )
+    np.testing.assert_array_equal(defaulted.eps_table, explicit.eps_table)
+
+
+def test_maintained_residual_field_needs_an_epoch_for_a_plain_drift():
+    """Fails if omitting the epoch for a plain callable does not raise ValueError."""
+    q, model, plant = _maintain_objects()
+    controller = EFCController.build(model, gain=0.5, regularization=1e-8)
+    with pytest.raises(ValueError, match="epoch"):
+        maintained_residual_field(
+            plant, model, controller, OracleEstimator(), n_steps=2, dt_s=q["dt_s"]
+        )
+
+
+def test_maintained_residual_field_ignores_an_epoch_on_a_plain_drift():
+    """Fails if a plain callable's unrelated epoch triggers the field's check."""
+    q, model, _plant = _maintain_objects()
+
+    class Drift:
+        epoch = Epoch(2451546.0)
+
+        def __call__(self, time_d):
+            return q["drift"](time_d)
+
+    plant = Plant.build(
+        q["path"],
+        q["input_field"],
+        q["dm_indices"],
+        drift=Drift(),
+        drift_stage=q["drift_stage"],
+    )
+    controller = EFCController.build(model, gain=0.5, regularization=1e-8)
+    epoch = Epoch(2451545.0)
+    residual, _ = maintained_residual_field(
+        plant,
+        model,
+        controller,
+        OracleEstimator(),
+        n_steps=2,
+        dt_s=q["dt_s"],
+        epoch=epoch,
+        epoch_d=1.0,
+    )
+    assert residual.epoch == epoch
 
 
 def test_maintained_residual_field_type_checks_before_reading_the_plant():

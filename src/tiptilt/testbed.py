@@ -27,6 +27,7 @@ from dataclasses import field as dataclass_field
 import jax.numpy as jnp
 import numpy as np
 from hwoutils.constants import d2s, nm2m
+from hwoutils.leaves import as_float_leaf
 from hwoutils.precision import require_float64
 from optixstuff.grids import Frame, PixelGrid
 from physicaloptix import (
@@ -156,7 +157,7 @@ def _oracle(model, p):
 
 
 def _probes(model, p):
-    """The scenario probes as stacked commands on the model's first mirror."""
+    """Accept stacked probes or embed bare commands on the first mirror."""
     if "probe_dm" in p:
         raise ValueError(
             "probe_dm is no longer read: put each probe on its mirror with "
@@ -164,7 +165,12 @@ def _probes(model, p):
         )
     if p.get("probes") is None:
         raise ValueError("a probing estimator requires probes")
-    return tuple(model.embed_command(probe, model.indices[0]) for probe in p["probes"])
+    return tuple(
+        probe
+        if probe.shape == (model.n_total,)
+        else model.embed_command(probe, model.indices[0])
+        for probe in map(as_float_leaf, p["probes"])
+    )
 
 
 def _pairwise(model, p):
