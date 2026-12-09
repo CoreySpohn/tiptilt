@@ -49,7 +49,13 @@ from tiptilt.control import (
 )
 from tiptilt.maintenance import maintain_dark_hole
 from tiptilt.sensing import KalmanEstimator, OracleEstimator, PairwiseEstimator
-from tiptilt.testbed import ALGORITHMS, dig_from_cold, hold_against_drift, run
+from tiptilt.testbed import (
+    ALGORITHMS,
+    dig_from_cold,
+    hold_against_drift,
+    one_dm_vs_two_dm,
+    run,
+)
 
 GOLDEN = Path(__file__).parent / "data" / "estimator_histories.npz"
 N_ULPS = 64
@@ -222,3 +228,25 @@ def test_testbed_spec_places_the_probes_on_the_first_mirror():
     assert len(estimator.probes) == len(p["probes"])
     for stacked, probe in zip(estimator.probes, p["probes"], strict=True):
         np.testing.assert_array_equal(np.asarray(stacked), np.asarray(probe))
+
+
+def test_testbed_spec_accepts_stacked_probes_on_the_second_mirror():
+    """Fails if stacked probes are re-embedded or bare probes miss the first mirror."""
+    scenario = one_dm_vs_two_dm(n_steps=1)["two_dm"]
+    p = scenario.params
+    model = DarkZoneModel.build(
+        p["path"],
+        p["dm_indices"],
+        p["mask"],
+        jacobian_field=p["input_field"],
+        materialize_jacobian=False,
+    )
+    first, second = model.indices
+    bare = p["probes"][0]
+    stacked = tuple(model.embed_command(probe, second) for probe in p["probes"][1:])
+    p["probes"] = (*stacked, bare)
+
+    estimator = ALGORITHMS["pairwise-efc"]["estimator"](scenario, model)(p)
+    expected = (*stacked, model.embed_command(bare, first))
+    for got, want in zip(estimator.probes, expected, strict=True):
+        np.testing.assert_array_equal(np.asarray(got), np.asarray(want))
