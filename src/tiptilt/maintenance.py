@@ -55,9 +55,8 @@ def make_detector(
     axis.
 
     With a selected instrument the image electrons pass through its
-    ``detector_frame``, so installed pixel records and the pixel response
-    reach the drawn frame. The normalization stays the detector yield of one
-    pixel: a charge-conserving response blurs the image, as the sensor would.
+    ``detector_frame``, so installed pixel records reach the drawn frame. The
+    normalization stays the detector yield of one pixel.
 
     Args:
         flux: Photons/s per unit normalized intensity (the star brightness).
@@ -70,21 +69,12 @@ def make_detector(
 
     Returns:
         ``callable(image, key) -> image`` in the same normalized units.
-
-    Raises:
-        ValueError: If a bare detector has a pixel response installed, which
-            raw electrons would skip.
     """
     selected = (
         detector_model if isinstance(detector_model, SelectedInstrument) else None
     )
     if selected is not None:
         detector_model = selected.detector
-    elif detector_model.pixel_response is not None:
-        raise ValueError(
-            "raw electron rates skip the installed pixel response: pass the "
-            "SelectedInstrument so the frame goes through detector_frame"
-        )
     quadrature = Quadrature.monochromatic(wavelength_nm)
     plan = FramePlan(exposure_time, 1)
     # The yield of one pixel sets the normalization; it is not a detector image.

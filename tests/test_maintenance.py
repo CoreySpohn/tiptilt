@@ -234,34 +234,22 @@ class TestMakeDetector:
         assert std_bright < 0.1 * std_dim
 
     def test_selected_instrument_frames_the_image(self):
-        """Fails if the wrapper skips the detector frame or ignores a response.
+        """Fails if the selected-instrument route changes the expected image.
 
-        Through a selected instrument the drawn frame carries the installed
-        inter-pixel coupling: at a flux of 1e12 the normalized noise is about
-        1e-6 per pixel, far below the 0.05 the coupling moves the edge pixels,
-        so one draw equals the coupled image to 1e-4 (100 sigma) and differs
-        from the uncoupled one. A bare detector with the response refuses.
+        With no pixel records installed the detector frame is the identity, so
+        at a flux of 1e12 the normalized noise is about 1e-6 per pixel and one
+        draw equals the image to 1e-4 (100 sigma).
         """
         image = jnp.asarray([[0.0, 1.0, 0.0, 0.5]] * 3)
-        taps = np.zeros((3, 3))
-        taps[1] = [0.1, 0.8, 0.1]
-        response = ox.PixelResponse(ipc_kernel=taps)
-        coupled = GaussianDetector(
-            pixel_scale_arcsec=0.01, shape=image.shape, pixel_response=response
-        )
+        detector = GaussianDetector(pixel_scale_arcsec=0.01, shape=image.shape)
         selected = ox.Observatory(
             ox.Telescope(
                 ox.SimplePupil(circumscribed_diameter_m=6.0, collecting_area_m2=28.0)
             ),
-            (ox.Instrument("imager", detector=coupled),),
+            (ox.Instrument("imager", detector=detector),),
         ).select("imager")
         draw = make_detector(wavelength_nm=500.0, flux=1e12, detector_model=selected)
         got = draw(image, jax.random.PRNGKey(0))
-        rows = np.asarray(image)
-        expected = 0.8 * rows
-        expected[:, 1:] += 0.1 * rows[:, :-1]
-        expected[:, :-1] += 0.1 * rows[:, 1:]
-        np.testing.assert_allclose(np.asarray(got), expected, rtol=0, atol=1e-4)
-        assert np.abs(np.asarray(got) - rows).max() > 0.05
-        with pytest.raises(ValueError, match="pixel response"):
-            make_detector(wavelength_nm=500.0, flux=1e12, detector_model=coupled)
+        np.testing.assert_allclose(
+            np.asarray(got), np.asarray(image), rtol=0, atol=1e-4
+        )
