@@ -245,8 +245,9 @@ def maintained_residual_field(
         n_steps: Number of maintenance frames.
         dt_s: Seconds per frame.
         epoch: Day zero of the field's clock, an ``Epoch``. Pass the scene
-            epoch that ``epoch_d`` was measured from. In the float32 lane,
-            use the event epoch.
+            epoch that ``epoch_d`` was measured from. A drift field must
+            share this epoch. A plain drift callable receives days from
+            this epoch. In the float32 lane, use the event epoch.
         epoch_d: Days from ``epoch`` mapping to ``time_s = 0``. Default 0.0. The
             renderer passes days on ``epoch`` obtained from the event with
             ``Exposure.on_epoch``.
@@ -261,13 +262,20 @@ def maintained_residual_field(
         contrast history is from exact propagation and needs no word.
 
     Raises:
-        ValueError: If the plant has no drift law.
+        ValueError: If the plant has no drift law or its drift field has a
+            different epoch.
     """
     require_float64("maintained_residual_field", plant, model, controller, estimator)
     _check_loop_objects(plant, model, controller, estimator)
-    if plant.drift is None:
+    drift = plant.drift
+    if drift is None:
         raise ValueError(
             "maintained_residual_field needs a plant built with a drift law"
+        )
+    if hasattr(drift, "epoch") and drift.epoch != epoch:
+        raise ValueError(
+            f"the drift field reads days on its own epoch {drift.epoch!r}, which "
+            f"differs from the requested epoch {epoch!r}"
         )
     _command, history, trajectory = maintain_dark_hole(
         plant,
@@ -282,7 +290,6 @@ def maintained_residual_field(
     )
     input_field = plant.input_field
     command0 = trajectory[0]
-    drift = plant.drift
     eps_of = _coefficients_of(drift)
     optic = plant.path.stages[plant.drift_stage].op
     n_drift = optic.command.size

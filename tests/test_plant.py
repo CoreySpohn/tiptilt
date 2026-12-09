@@ -5,6 +5,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from hwoutils.epoch import Epoch
+from optixstuff import FocalResponse
 from physicaloptix import Field
 
 from tiptilt import Plant, testbed
@@ -18,6 +20,7 @@ from tiptilt.sensing import (
     PairwiseEstimator,
     probe_measurement,
 )
+from tiptilt.speckle import TabulatedSpeckleField
 from tiptilt.testbed import dig_from_cold, hold_against_drift, one_dm_vs_two_dm, run
 
 pytestmark = pytest.mark.float64_only(reason="wavefront control")
@@ -302,6 +305,44 @@ def test_maintained_residual_field_refuses_a_plant_without_a_drift_law():
             dt_s=10.0,
             epoch=None,
         )
+
+
+def test_maintained_residual_field_checks_the_drift_epoch():
+    """Fails if a mismatched drift epoch is accepted or an equal epoch is refused."""
+    q, model, _plant = _maintain_objects()
+    epoch = Epoch(2451545.0)
+    n_modes = q["path"].stages[q["drift_stage"]].op.command.size
+    focal, _ = q["path"].propagate(q["input_field"])
+    response = FocalResponse(
+        focal.data,
+        jnp.zeros((n_modes, *focal.data.shape), dtype=focal.data.dtype),
+        focal.grid,
+        q["input_field"].energy(),
+        focal.grid.frame.reference_wavelength_nm,
+        wavelength_law="opd",
+    )
+    eps_table = jnp.stack([jnp.full((n_modes,), 0.125), jnp.full((n_modes,), 0.25)])
+    # A nonzero epoch_d keeps the clock conversion on the host in binary64.
+    drift = TabulatedSpeckleField(
+        response, [0.0, q["dt_s"]], eps_table, epoch=epoch, epoch_d=1.0
+    )
+    plant = Plant.build(
+        q["path"],
+        q["input_field"],
+        q["dm_indices"],
+        drift=drift,
+        drift_stage=q["drift_stage"],
+    )
+    controller = EFCController.build(model, gain=0.5, regularization=1e-8)
+    loop = (plant, model, controller, OracleEstimator())
+    kwargs = dict(n_steps=2, dt_s=q["dt_s"])
+
+    with pytest.raises(ValueError, match="epoch"):
+        maintained_residual_field(*loop, **kwargs, epoch=Epoch(epoch.jd1 + 1.0))
+
+    residual, _ = maintained_residual_field(*loop, **kwargs, epoch=Epoch(epoch.jd1))
+    assert residual.epoch == drift.epoch
+    np.testing.assert_array_equal(residual.eps_table[0, :n_modes], eps_table[0])
 
 
 def test_maintained_residual_field_type_checks_before_reading_the_plant():
