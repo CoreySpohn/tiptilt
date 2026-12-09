@@ -207,7 +207,7 @@ def maintained_residual_field(
     n_steps,
     dt_s,
     epoch=None,
-    epoch_d=0.0,
+    epoch_d=None,
     **maintain_kwargs,
 ):
     """The maintenance loop's residual, delivered through the speckle seam.
@@ -249,9 +249,10 @@ def maintained_residual_field(
             and an explicit epoch must match it. A plain callable drift needs an
             explicit epoch and receives days from it. In the float32 lane, use the
             event epoch.
-        epoch_d: Days from ``epoch`` mapping to ``time_s = 0``. Default 0.0. The
-            renderer passes days on ``epoch`` obtained from the event with
-            ``Exposure.on_epoch``.
+        epoch_d: Days from ``epoch`` mapping to ``time_s = 0``. When both
+            ``epoch`` and ``epoch_d`` are omitted, a drift field supplies its own
+            ``epoch_d``; otherwise the default is 0.0. The renderer passes days on
+            ``epoch`` obtained from the event with ``Exposure.on_epoch``.
         **maintain_kwargs: Forwarded to :func:`maintain_dark_hole`
             (``command0``, ``key``).
 
@@ -281,14 +282,19 @@ def maintained_residual_field(
             raise ValueError(f"drift field {type(drift).__name__} must carry an epoch")
         if epoch is None:
             epoch = drift_epoch
+            if epoch_d is None:
+                epoch_d = drift.epoch_d
         elif epoch != drift_epoch:
             raise ValueError(
                 f"the drift field reads days on its own epoch {drift_epoch!r}, which "
                 f"differs from the requested epoch {epoch!r}. "
-                "Pass epoch=drift.epoch and re-express epoch_d on that epoch."
+                "Omit epoch (it defaults to plant.drift.epoch) and re-express "
+                "epoch_d on that epoch."
             )
     elif epoch is None:
         raise ValueError("a plain callable drift needs an explicit epoch")
+    if epoch_d is None:
+        epoch_d = 0.0
     _command, history, trajectory = maintain_dark_hole(
         plant,
         model,

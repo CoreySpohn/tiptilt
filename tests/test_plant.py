@@ -342,7 +342,7 @@ def _tabulated_drift_loop():
 def test_maintained_residual_field_refuses_a_drift_on_another_epoch():
     """Fails if an epoch mismatch is accepted or the error omits the remedy."""
     drift, loop, dt_s = _tabulated_drift_loop()
-    with pytest.raises(ValueError, match=r"Pass epoch=drift\.epoch"):
+    with pytest.raises(ValueError, match=r"Omit epoch \(it defaults to plant\.drift"):
         maintained_residual_field(
             *loop,
             n_steps=2,
@@ -350,6 +350,16 @@ def test_maintained_residual_field_refuses_a_drift_on_another_epoch():
             epoch=Epoch(drift.epoch.jd1 + 1.0),
             epoch_d=drift.epoch_d,
         )
+
+
+def test_maintained_residual_field_accepts_the_drift_epoch_split_differently():
+    """Fails if the same instant with another jd1/jd2 split counts as a mismatch."""
+    drift, loop, dt_s = _tabulated_drift_loop()
+    same_instant = Epoch(drift.epoch.jd1 - 0.5, drift.epoch.jd2 + 0.5)
+    residual, _ = maintained_residual_field(
+        *loop, n_steps=2, dt_s=dt_s, epoch=same_instant, epoch_d=drift.epoch_d
+    )
+    assert residual.epoch == drift.epoch
 
 
 def test_maintained_residual_field_reads_the_drift_on_its_clock():
@@ -379,6 +389,16 @@ def test_maintained_residual_field_defaults_to_the_drift_epoch():
 
     assert residual.epoch == drift.epoch
     np.testing.assert_array_equal(residual.eps_table, explicit.eps_table)
+
+
+def test_maintained_residual_field_defaults_epoch_d_with_the_epoch():
+    """Fails if omitting both clock arguments does not read the drift's own clock."""
+    drift, loop, dt_s = _tabulated_drift_loop()
+    defaulted, _ = maintained_residual_field(*loop, n_steps=2, dt_s=dt_s)
+    explicit, _ = maintained_residual_field(
+        *loop, n_steps=2, dt_s=dt_s, epoch=drift.epoch, epoch_d=drift.epoch_d
+    )
+    np.testing.assert_array_equal(defaulted.eps_table, explicit.eps_table)
 
 
 def test_maintained_residual_field_needs_an_epoch_for_a_plain_drift():
