@@ -206,7 +206,7 @@ def maintained_residual_field(
     *,
     n_steps,
     dt_s,
-    epoch,
+    epoch=None,
     epoch_d=0.0,
     **maintain_kwargs,
 ):
@@ -244,10 +244,11 @@ def maintained_residual_field(
         estimator: An ``AbstractEstimator``, for example ``OracleEstimator()``.
         n_steps: Number of maintenance frames.
         dt_s: Seconds per frame.
-        epoch: Day zero of the field's clock, an ``Epoch``. Pass the scene
-            epoch that ``epoch_d`` was measured from. A drift field must
-            share this epoch. A plain drift callable receives days from
-            this epoch. In the float32 lane, use the event epoch.
+        epoch: Day zero of the field's clock, an ``Epoch``, the scene epoch that
+            ``epoch_d`` was measured from. A drift field defaults to its own epoch,
+            and an explicit epoch must match it. A plain callable drift needs an
+            explicit epoch and receives days from it. In the float32 lane, use the
+            event epoch.
         epoch_d: Days from ``epoch`` mapping to ``time_s = 0``. Default 0.0. The
             renderer passes days on ``epoch`` obtained from the event with
             ``Exposure.on_epoch``.
@@ -262,8 +263,9 @@ def maintained_residual_field(
         contrast history is from exact propagation and needs no word.
 
     Raises:
-        ValueError: If the plant has no drift law or its drift field has a
-            different epoch.
+        ValueError: If the plant has no drift law. If the drift field has no
+            epoch or its epoch differs from the explicit epoch. If a plain
+            callable drift has no explicit epoch.
     """
     require_float64("maintained_residual_field", plant, model, controller, estimator)
     _check_loop_objects(plant, model, controller, estimator)
@@ -272,11 +274,21 @@ def maintained_residual_field(
         raise ValueError(
             "maintained_residual_field needs a plant built with a drift law"
         )
-    if hasattr(drift, "epoch") and drift.epoch != epoch:
-        raise ValueError(
-            f"the drift field reads days on its own epoch {drift.epoch!r}, which "
-            f"differs from the requested epoch {epoch!r}"
-        )
+    eps_of = _coefficients_of(drift)
+    if eps_of is not drift:
+        drift_epoch = getattr(drift, "epoch", None)
+        if drift_epoch is None:
+            raise ValueError(f"drift field {type(drift).__name__} must carry an epoch")
+        if epoch is None:
+            epoch = drift_epoch
+        elif epoch != drift_epoch:
+            raise ValueError(
+                f"the drift field reads days on its own epoch {drift_epoch!r}, which "
+                f"differs from the requested epoch {epoch!r}. "
+                "Pass epoch=drift.epoch and re-express epoch_d on that epoch."
+            )
+    elif epoch is None:
+        raise ValueError("a plain callable drift needs an explicit epoch")
     _command, history, trajectory = maintain_dark_hole(
         plant,
         model,
@@ -290,7 +302,6 @@ def maintained_residual_field(
     )
     input_field = plant.input_field
     command0 = trajectory[0]
-    eps_of = _coefficients_of(drift)
     optic = plant.path.stages[plant.drift_stage].op
     n_drift = optic.command.size
     zero_drift = jnp.zeros(n_drift)
