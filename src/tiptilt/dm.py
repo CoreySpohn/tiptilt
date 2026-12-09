@@ -101,6 +101,7 @@ class ActuatorLattice(eqx.Module):
         n_across: Actuators across the lattice.
         npix: Pupil grid size the surface is evaluated on.
         step: Pupil grid pixel step in pupil-diameter units.
+        grid_center: Optical axis ``(x, y)`` of the pupil grid in pixels.
         pitch: Actuator pitch in pupil-diameter units.
         coupling: Nearest-neighbor influence fraction.
     """
@@ -112,6 +113,7 @@ class ActuatorLattice(eqx.Module):
     n_across: int = eqx.field(static=True)
     npix: int = eqx.field(static=True)
     step: float = eqx.field(static=True)
+    grid_center: tuple[float, float] = eqx.field(static=True)
     pitch: float = eqx.field(static=True)
     coupling: float = eqx.field(static=True)
 
@@ -168,6 +170,7 @@ class ActuatorLattice(eqx.Module):
             n_across=int(n_across),
             npix=int(npix),
             step=float(grid.step),
+            grid_center=(float(grid.center_x), float(grid.center_y)),
             pitch=float(pitch),
             coupling=float(coupling),
         )
@@ -219,7 +222,7 @@ class ActuatorLattice(eqx.Module):
 
         Raises:
             ValueError: If ``grid`` is not the grid the lattice was built on
-                (its size or its pixel step differs).
+                (its size, its pixel step or its center differs).
         """
         if grid.shape != self.grid_shape:
             raise ValueError(
@@ -229,6 +232,12 @@ class ActuatorLattice(eqx.Module):
             raise ValueError(
                 f"grid step {float(grid.step)} does not match the lattice grid "
                 f"step {self.step}"
+            )
+        grid_center = (float(grid.center_x), float(grid.center_y))
+        if grid_center != self.grid_center:
+            raise ValueError(
+                f"grid center {grid_center} does not match the lattice grid "
+                f"center {self.grid_center}"
             )
         n = self.n_across
         gx = jnp.asarray(self.gx)
