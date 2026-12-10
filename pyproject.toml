@@ -94,7 +94,7 @@ dev = [
 
 [tool.testbudget]
 library = "tiptilt"
-mode = "report"
+mode = "enforce"
 unit_s = 5
 medium_s = 30
 slow_s = 300
