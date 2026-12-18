@@ -336,8 +336,28 @@ class TestMatrixFreeEFC:
         with pytest.raises(ValueError, match="materialized Jacobian"):
             KalmanEstimator.build(free_model, probes=[jnp.zeros(free_model.n_total)])
 
-    def test_matrix_free_oracle_loop_matches_its_unrolled_twin(self):
-        """Fails if an outer jit rejects the step or changes relinearization."""
+    def test_matrix_free_oracle_gain_pullback(self):
+        """Fails if a traced gain leaves top-level JIT options on the pullback."""
+        path, field, mask = _setup()
+        model = DarkZoneModel.build(
+            path, 0, mask, jacobian_field=field, materialize_jacobian=False
+        )
+        plant = Plant.build(path, field, 0)
+
+        def final_contrast(gain, estimator):
+            controller = MatrixFreeEFCController.build(
+                model, gain=gain, regularization=1e-4, max_iterations=5
+            )
+            _, history = close_dark_hole(plant, model, controller, estimator, n_steps=2)
+            return history[-1]
+
+        _, pullback = jax.vjp(lambda gain: final_contrast(gain, OracleEstimator()), 0.5)
+        (actual,) = jax.jit(pullback)(1.0)
+        expected = jax.grad(final_contrast)(0.5, _TwinOracle())
+        np.testing.assert_allclose(actual, expected, rtol=1e-6)  # CG tolerance
+
+    def test_matrix_free_oracle_loop_matches_its_unrolled_twin(self, monkeypatch):
+        """Fails if the wrong JIT owns the option or a command update is lost."""
         path, field, mask = _relay_setup()
         model = DarkZoneModel.build(
             path, (0, 2), mask, jacobian_field=field, materialize_jacobian=False
@@ -350,17 +370,27 @@ class TestMatrixFreeEFC:
                 plant, model, controller, OracleEstimator(), n_steps=3
             )
 
-        _, jitted = dig()
-        _, nested = jax.jit(
-            dig, compiler_options={"xla_disable_hlo_passes": "constant_folding"}
-        )()
-        _, unrolled = close_dark_hole(
+        step_options = []
+        filter_jit = eqx.filter_jit
+
+        def record_options(fn, **kwargs):
+            if fn.__name__ == "relinearize_and_correct":
+                step_options.append(kwargs.get("compiler_options"))
+            return filter_jit(fn, **kwargs)
+
+        monkeypatch.setattr(eqx, "filter_jit", record_options)
+        options = {"xla_disable_hlo_passes": "constant_folding"}
+        standalone = dig()
+        nested = jax.jit(dig, compiler_options=options)()
+        assert step_options == [options, None]
+
+        expected_command, expected_history = close_dark_hole(
             plant, model, controller, _TwinOracle(), n_steps=3
         )
-        for history in (jitted, nested):
-            np.testing.assert_allclose(
-                np.asarray(unrolled), np.asarray(history), rtol=1e-6
-            )  # tol: algorithm, CG tolerance
+        for command, history in (standalone, nested):
+            np.testing.assert_allclose(history, expected_history, rtol=controller.tol)
+            error = jnp.linalg.norm(command - expected_command)
+            assert error <= controller.tol * jnp.linalg.norm(expected_command)
 
 
 class TestCloseDarkHole:
