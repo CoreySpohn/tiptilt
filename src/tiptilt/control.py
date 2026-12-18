@@ -28,7 +28,7 @@ from itertools import pairwise
 import equinox as eqx
 import jax
 import jax.numpy as jnp
-from hwoutils.leaves import as_complex_leaf, as_float_leaf
+from hwoutils.leaves import as_complex_leaf, as_float_leaf, is_traced
 from hwoutils.precision import like, require_float64
 from jaxtyping import Array
 
@@ -462,12 +462,13 @@ class MatrixFreeEFCController(AbstractController):
     The linearization point is state (``command``); ``command_delta`` is
     otherwise stateless, so the seam contract holds.
 
-    Jitting a step that closes over the controller embeds the path's arrays
-    as compile-time constants; at large pupils XLA's constant folder then
-    evaluates the MFT kernel products with its slow single-threaded
-    evaluator (tens of CPU-minutes at 2048 px). Set
-    ``XLA_FLAGS=--xla_disable_hlo_passes=constant_folding`` before the
-    backend initializes when driving this law at scale.
+    A step that closes over the controller can make XLA evaluate large
+    MFT kernel products at compile time. :func:`close_dark_hole` disables
+    constant folding for the standalone matrix-free oracle step when its
+    inputs are concrete. If you JIT the loop, its derivative or your own
+    step at large pupil sizes, pass
+    ``compiler_options={"xla_disable_hlo_passes": "constant_folding"}``
+    to the outermost ``eqx.filter_jit`` or ``jax.jit``.
 
     Attributes:
         model: The ``DarkZoneModel`` (its path, design field, mask, and
@@ -777,9 +778,17 @@ def close_dark_hole(plant, model, controller, estimator, *, n_steps, key=None):
             )
             return command + delta, model.contrast(data)
 
-        # The controller (and its model's boolean mask) is a closure constant,
-        # not a jit argument, so the mask indexing stays concrete.
-        jitted = eqx.filter_jit(relinearize_and_correct)
+        # Capture the controller so its model's boolean mask stays concrete.
+        # Only the outermost jit accepts compiler options. An enclosing jit
+        # can trace just command0, while autodiff can trace just the gain.
+        options = None
+        if (
+            isinstance(controller, MatrixFreeEFCController)
+            and not is_traced(command0)
+            and not any(map(is_traced, jax.tree.leaves((plant, model, controller))))
+        ):
+            options = {"xla_disable_hlo_passes": "constant_folding"}
+        jitted = eqx.filter_jit(relinearize_and_correct, compiler_options=options)
         return _closed_loop(lambda command, _: jitted(command), command0, n_steps, True)
 
     # Probe-and-estimate loops: Python-unrolled (still a pure composition, so
