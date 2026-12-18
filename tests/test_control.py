@@ -337,24 +337,30 @@ class TestMatrixFreeEFC:
             KalmanEstimator.build(free_model, probes=[jnp.zeros(free_model.n_total)])
 
     def test_matrix_free_oracle_loop_matches_its_unrolled_twin(self):
-        """The jitted oracle loop and the generic unrolled loop both
-        re-linearize the controller at every step's command."""
+        """Fails if an outer jit rejects the step or changes relinearization."""
         path, field, mask = _relay_setup()
         model = DarkZoneModel.build(
             path, (0, 2), mask, jacobian_field=field, materialize_jacobian=False
         )
         controller = MatrixFreeEFCController.build(model, gain=0.5, regularization=1e-7)
         plant = Plant.build(path, field, (0, 2))
-        _, jitted = close_dark_hole(
-            plant, model, controller, OracleEstimator(), n_steps=3
-        )
 
+        def dig():
+            return close_dark_hole(
+                plant, model, controller, OracleEstimator(), n_steps=3
+            )
+
+        _, jitted = dig()
+        _, nested = jax.jit(
+            dig, compiler_options={"xla_disable_hlo_passes": "constant_folding"}
+        )()
         _, unrolled = close_dark_hole(
             plant, model, controller, _TwinOracle(), n_steps=3
         )
-        np.testing.assert_allclose(
-            np.asarray(unrolled), np.asarray(jitted), rtol=1e-6
-        )  # tol: algorithm, CG tolerance
+        for history in (jitted, nested):
+            np.testing.assert_allclose(
+                np.asarray(unrolled), np.asarray(history), rtol=1e-6
+            )  # tol: algorithm, CG tolerance
 
 
 class TestCloseDarkHole:
