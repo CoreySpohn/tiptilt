@@ -57,6 +57,7 @@ docs = [
 
 [tool.pytest.ini_options]
 addopts = "-p hwoutils.testing.precision"
+strict = true
 default_precision = "float64"
 precision_guard_enforce = true
 filterwarnings = [
