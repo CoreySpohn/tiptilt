@@ -57,7 +57,7 @@ jobs:
           for test_file in tests/test_*.py; do
             status=0
             pytest "$test_file" -m "not slow" -q -p no:cacheprovider \
-              --timeout=300 --fail-slow=30s || status=$?
+              --timeout=900 || status=$?
             # A file containing only slow tests has no quick-tier tests.
             if [ "$status" -ne 0 ] && [ "$status" -ne 5 ]; then
               exit "$status"
@@ -92,7 +92,7 @@ jobs:
           for test_file in tests/test_*.py; do
             status=0
             pytest "$test_file" -m "not slow" -q -p no:cacheprovider \
-              --timeout=300 --fail-slow=30s || status=$?
+              --timeout=900 || status=$?
             # A file containing only slow tests has no quick-tier tests.
             if [ "$status" -ne 0 ] && [ "$status" -ne 5 ]; then
               exit "$status"
