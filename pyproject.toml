@@ -19,11 +19,11 @@ classifiers = [
 ]
 dependencies = [
     "astropy>=6.1",
-    "equinox>=0.13.2",
-    "jax>=0.8.1",
-    "jaxlib>=0.8.1",
+    "equinox>=0.13.3",
+    "jax>=0.12.1",
+    "jaxlib>=0.12.1",
     "jaxtyping>=0.2.36",
-    "numpy>=2.0",
+    "numpy>=2.2",
     "optixstuff>=8.0.0",
     "hwoutils[jax]>=4.0.0",
     "physicaloptix>=5.0.0",
