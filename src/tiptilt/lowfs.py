@@ -3,8 +3,7 @@
 A pointing / low-order loop needs no field access: a fraction of the beam is
 split off ahead of the science instrument, imaged onto a camera, and the
 image's LINEAR intensity response to the corrector's modes is calibrated once
-(a response matrix about the operating point, exactly the
-:func:`tiptilt.sensing.zwfs_calibrate` construction, here through a forked
+(a response matrix about the operating point, taken through a forked
 ``OpticalSystem``). Closing an integrator on the reconstructed coefficients
 holds the beam against line-of-sight jitter and low-order drift while the
 science arm observes -- the loop the library is named for.

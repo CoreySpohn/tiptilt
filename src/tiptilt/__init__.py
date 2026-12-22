@@ -61,7 +61,6 @@ from tiptilt.sensing import (
     estimate_field_pairwise,
     pairwise_estimate,
     probe_set,
-    zwfs_calibrate,
     zwfs_reconstruct,
 )
 from tiptilt.speckle import (
@@ -158,6 +157,5 @@ __all__ = [
     "von_karman_screen",
     "wfs_plus_science",
     "wfs_private_aliasing",
-    "zwfs_calibrate",
     "zwfs_reconstruct",
 ]

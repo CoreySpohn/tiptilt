@@ -9,7 +9,6 @@ import pytest
 from hwoutils.epoch import Epoch
 from hwoutils.leaves import canonical
 from hwoutils.precision import PrecisionError
-from physicaloptix import ZernikeWavefrontSensor
 from physicaloptix.multichannel import ChannelLinearization, MultiChannelLinearization
 
 import tiptilt as tt
@@ -168,15 +167,13 @@ def test_multichannel_design_requires_float64(refuses, model, scenario):
     refuses(tt.shared_dm_command, multi, "wfs", field_vector, regularization=0.1)
 
 
-def test_sensing_requires_float64(refuses, model, plant, scenario):
+def test_sensing_requires_float64(refuses, model, plant):
     """Fails if a probe design or field reconstruction accepts float32 data.
 
     Args:
         refuses: Checks the precision error and the remedy for this lane.
         model: Single-pixel dark-zone model with a complex64 Jacobian.
-        scenario: Forked optical system with a float32 entrance field.
     """
-    field = scenario.params["input_field"]
     command = model.operating_point
     probes = (command, command)
     basis = model.path.stages[1].op.basis
@@ -185,8 +182,6 @@ def test_sensing_requires_float64(refuses, model, plant, scenario):
     refuses(tt.estimate_field_pairwise, plant, model, command, probes)
     probe_fields = jnp.ones((2, 1), dtype=jnp.complex64)
     refuses(tt.pairwise_estimate, probe_fields, probe_fields.real)
-    sensor = ZernikeWavefrontSensor.build(npup=field.data.shape[0])
-    refuses(tt.zwfs_calibrate, sensor, field, basis, wavelength_nm=500.0)
     refuses(
         tt.zwfs_reconstruct, probe_fields.real, probe_fields.real, probe_fields.real
     )
