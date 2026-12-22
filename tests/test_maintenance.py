@@ -201,14 +201,33 @@ class TestMaintainDarkHole:
         assert float(warm[-1]) < 0.2 * float(dig_hist[0])  # still a dark hole
 
 
+class _SlopeDetector(ox.Detector):
+    """Counts only the first four fifths of each frame, as a five-group ramp does."""
+
+    effective_time_fraction = 0.8
+
+    def mean_and_variance(self, rates, plan, **kwargs):
+        """Moments of the shortened frame."""
+        return super().mean_and_variance(rates, self._span(plan), **kwargs)
+
+    def draw(self, key, rates, plan, **kwargs):
+        """A draw of the shortened frame."""
+        return super().draw(key, rates, self._span(plan), **kwargs)
+
+    def _span(self, plan):
+        return ox.FramePlan(0.8 * plan.frame_time_s, plan.n_frames)
+
+
 class TestMakeDetector:
-    def test_mean_preserving(self):
+    @pytest.mark.parametrize("model", [GaussianDetector, _SlopeDetector])
+    def test_mean_preserving(self, model):
+        """The mean image is the input, whatever part of a frame is measured."""
         image = jnp.asarray([[1.0, 0.5], [0.1, 0.0]])
         detector = make_detector(
             wavelength_nm=500.0,
             flux=1e4,
             reference_peak=1.0,
-            detector_model=GaussianDetector(pixel_scale_arcsec=0.01, shape=image.shape),
+            detector_model=model(pixel_scale_arcsec=0.01, shape=image.shape),
         )
         keys = jax.random.split(jax.random.PRNGKey(0), 400)
         draws = jnp.stack([detector(image, k) for k in keys])

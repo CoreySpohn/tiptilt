@@ -55,8 +55,9 @@ def make_detector(
     axis.
 
     With a selected instrument the image electrons pass through its
-    ``detector_frame``, so installed pixel records reach the drawn frame. The
-    normalization stays the detector yield of one pixel.
+    ``detector_frame``. The normalization is the detector yield of one pixel over
+    the time its readout measures, which for a ramp is the span of the slope and
+    not the whole exposure.
 
     Args:
         flux: Photons/s per unit normalized intensity (the star brightness).
@@ -82,7 +83,8 @@ def make_detector(
         Rates(quadrature, "photon", star_leakage=jnp.full((1, 1), flux))
     )
     unit_total = unit_rates.total()
-    scale = (unit_total * plan.live_time_s)[0]
+    measured_s = plan.live_time_s * detector_model.effective_time_fraction
+    scale = (unit_total * measured_s)[0]
     background, _ = detector_model.mean_and_variance(
         Rates(quadrature.bands, "electron"), plan
     )
