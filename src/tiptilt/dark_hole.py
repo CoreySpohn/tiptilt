@@ -129,7 +129,7 @@ def sense_field(
     may differ from ``star`` by ``sd``, and its error is independent from pixel to
     pixel. Neighbors of a real field are alike, and nothing here uses that. In a study
     of a planet on such a field, its quoted error was 0.9 of the real one where the
-    probes left 1 to 3 percent of the light unknown, and two thirds at 10 to 30 percent.
+    probes left 1 to 3 percent of the light unknown, and 0.6 at 10 to 30 percent.
 
     Args:
         star: What is known of the field before the frames, with one copy.
