@@ -53,6 +53,7 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
+from hwoutils import linalg
 from hwoutils.interpolation import interp_linear
 from hwoutils.leaves import as_float_leaf, is_traced
 from hwoutils.numerics import COARSEST, eps
@@ -171,7 +172,7 @@ def _psd_sqrt(matrix):
     """
     # Scale before the eigensolver symmetrizes the input or forms its norms.
     unit, exponent = _scale_covariance(matrix)
-    eigvals, eigvecs = jnp.linalg.eigh(unit)
+    eigvals, eigvecs = linalg.eigh(unit)
     return jnp.ldexp(eigvecs * jnp.sqrt(jnp.maximum(eigvals, 0.0)), exponent)
 
 
@@ -200,7 +201,7 @@ def _covariance_admissible(unit):
         & (larger - tolerance > signed_smaller)
     )
     symmetric = jnp.all((delta < tolerance) | ((delta == tolerance) & ~excess_at_tie))
-    eigvals = jnp.linalg.eigvalsh((unit + unit.T) / 2)
+    eigvals = linalg.eigvalsh((unit + unit.T) / 2)
     # Each row has m rounded entries: ||delta C||_2 <= m * eps * ||C||_2.
     bound = unit.shape[0] * eps(COARSEST) * jnp.max(jnp.abs(eigvals))
     return symmetric & (eigvals[0] >= -bound)
