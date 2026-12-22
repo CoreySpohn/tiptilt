@@ -27,6 +27,7 @@ dependencies = [
     "optixstuff>=8.0.0",
     "hwoutils[jax]>=4.0.0",
     "physicaloptix>=5.0.0",
+    "priorities>=0.3.0",
 ]
 
 [project.optional-dependencies]
@@ -46,6 +47,8 @@ test = [
     "coronagraphoto>=8.0.0",
     # test_replay_interop builds a scene directly.
     "skyscapes>=7.0.0",
+    # The dark hole tests read its detector contract.
+    "chargedup",
 ]
 docs = [
     "sphinx>=7.2.6",

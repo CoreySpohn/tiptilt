@@ -25,6 +25,12 @@ layers pick it up without any change. Space wavefront control is the
 priority; atmospheric turbulence shares the loop, the mode basis, and
 the residual interface.
 
+The module `tiptilt.dark_hole` closes a loop in another way: on the frames of
+the science, whatever makes them. It senses the star's field with known dithers,
+holds a dark hole with a gain solved once, and hands on the commands and the
+drift that it believed in, so that all frames of a held hole can be fitted
+together. The README has an example.
+
 A speckle field sits on one named configuration of an `optixstuff.Observatory`
 and carries its own static `epoch`. Its `epoch_d` counts days from that epoch,
 and the renderer reads the field at the event stated on it with

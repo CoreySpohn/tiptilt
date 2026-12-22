@@ -38,6 +38,11 @@ the mode basis, and the residual interface.
 
 ## What is here
 
+- **A loop on science frames** (`dark_hole`): `DarkHoleLoop` senses and holds a
+  dark hole on whatever frames the caller's function returns, with planets, dust
+  and detector noise in them. It believes a `priorities.Process` about the drift
+  and an `optixstuff` `StarField` about the optics, and it hands on the commands and the drift
+  that a joint fit of the frames needs. See below.
 - **Aberration sources** (`speckle`, `turbulence`): a stationary
   spectrally-factorized drift field, a tabulated replay field, correlated
   multi-channel realizations, and von Karman / frozen-flow screens. Trajectory
@@ -96,6 +101,67 @@ times_s = jnp.array([0.0, 10.0, 20.0])
 coefficients_nm = creep_trajectory(jnp.array([0.02, -0.005]), times_s=times_s)
 print(coefficients_nm)
 ```
+
+## Holding a dark hole on science frames
+
+The loop never makes an image. You give it a function of the truth, a command and a
+key, and it returns what it commanded and what it believed.
+
+```python
+import jax
+import jax.numpy as jnp
+from optixstuff.light import Image, Wavefront
+from optixstuff.grids import PixelGrid
+from optixstuff.star_field import StarField
+from priorities import Process
+
+from tiptilt.dark_hole import DarkHoleLoop
+
+# A star's field in 6 x 6 pixels, in roots of electrons per second, and what 1 nm of each
+# of three mirror modes and of one drifting mode adds to it.
+keys = jax.random.split(jax.random.key(0), 3)
+names = ("dm0", "dm1", "dm2", "ripple")
+field = 0.07 * jax.random.normal(keys[0], (1, 6, 6), complex)
+mirror = 30.0 * jax.random.normal(keys[1], (3, 1, 6, 6), complex)
+ripple = 0.8 * mirror[0] - 0.5 * mirror[2]
+star = StarField.from_table(
+    names, jnp.zeros(4), field, jnp.concatenate([mirror, ripple[None]])
+)
+drift = Process(("ripple",), [0.02], [2e4])  # nm and seconds
+grid = PixelGrid.regular((6, 6), 0.01, "arcsec")
+path = drift.path(jax.random.key(1))
+
+
+def observe(clock_s, command, key):
+    """Stand in for a telescope: the star on a background of 5 electrons."""
+    now = Wavefront(("ripple",), path.window(clock_s + 30, clock_s + 900))
+    light = 870.0 * jnp.sum(jnp.abs(star.at(command + now)) ** 2, axis=0) + 5.0
+    data = 1.0 * jax.random.poisson(key, light)
+    return clock_s + 900.0, Image(data, 0, grid, (), "total")
+
+
+held = Wavefront(names[:3], jnp.zeros(3))
+hole = jnp.ones((6, 6), bool)  # the pixels that the loop reads
+loop = DarkHoleLoop.build(
+    star, drift, held, ridge=1e-3, hole=hole, frame_s=870.0, gap_s=30.0, noise_e2=5.0
+)
+dithers = 0.01 * jax.random.normal(keys[2], (10, 1, 3))
+dithers = jnp.concatenate([dithers, -dithers], axis=1)  # ten opposite pairs
+night_of = observe, jnp.array(0.0), drift.stationary(), dithers
+_, belief, night = loop.hold(*night_of, jax.random.key(2), first_gap_s=30.0)
+print(night.command_nm.shape, night.about([f"e{i}" for i in range(20)]).mean.shape)
+```
+
+`night.command_nm` belongs into the exposures that a fit reads. The law of those frames
+is a line, and it matters where the line lies:
+
+1. Lay it first about `night.about(names)`.
+2. Lay it twice more, each time about the drift that the law itself found last, with a
+   width of zero. After a single pass even light, such as dust, is off by about one of
+   its errors. A planet moves by a seventh of its error.
+3. Hold the wavefront still in no fewer than 16 parts of a frame when you simulate
+   frames. Light that moves within a frame is a part of the law, and with 4 parts a
+   sixteenth of it is missing from the frames.
 
 ## Replaying a residual through the renderer
 
