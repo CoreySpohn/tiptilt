@@ -177,7 +177,8 @@ def test_sensing_requires_float64(refuses, model, plant):
     command = model.operating_point
     probes = (command, command)
     basis = model.path.stages[1].op.basis
-    refuses(tt.probe_set, canonical(basis, precision="float32"), amplitude_nm=1.0)
+    narrow = canonical(basis, precision="float32")
+    refuses(tt.probe_set, narrow, amplitude_nm=1.0, light=None)
     refuses(probe_measurement, plant, model, command, command)
     refuses(tt.estimate_field_pairwise, plant, model, command, probes)
     probe_fields = jnp.ones((2, 1), dtype=jnp.complex64)

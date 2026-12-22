@@ -157,7 +157,9 @@ def _cases():
     model = DarkZoneModel.build(path, (0, 2), mask, jacobian_field=design)
     probes = tuple(
         model.embed_command(probe, 0)
-        for probe in probe_set(dm_basis, amplitude_nm=2.0, n_probes=3)
+        for probe in probe_set(
+            dm_basis, amplitude_nm=2.0, light=model_mono.data, n_probes=3
+        )
     )
     controller = EFCController.build(model, gain=0.4, regularization=1e-6)
     plant = Plant.build(path, field, (0, 2))
@@ -175,7 +177,9 @@ def _cases():
     path, field, mask, _ = _weighted_setup()
     weights = _pixel_weights(mask)
     design = _aperture_field()
-    probes = tuple(probe_set(_fourier_dm(16), amplitude_nm=2.0, n_probes=3))
+    probes = tuple(
+        probe_set(_fourier_dm(16), amplitude_nm=2.0, light=design.data, n_probes=3)
+    )
     model = DarkZoneModel.build(
         path, 0, mask, jacobian_field=field, pixel_weights=weights
     )

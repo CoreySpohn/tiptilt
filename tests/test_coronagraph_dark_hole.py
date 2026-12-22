@@ -108,7 +108,7 @@ class TestCoronagraphDarkHole:
     @pytest.mark.slow
     def test_estimated_loop_digs_a_real_dark_hole_in_the_vortex(self):
         path, dm, input_field, model_field, mask = _vortex_path()
-        probes = probe_set(dm, amplitude_nm=2.0, n_probes=4)
+        probes = probe_set(dm, amplitude_nm=2.0, light=model_field.data, n_probes=4)
         model = DarkZoneModel.build(path, 0, mask, jacobian_field=model_field)
         _, history = close_dark_hole(
             Plant.build(path, input_field, 0),
