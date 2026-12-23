@@ -36,7 +36,12 @@ from tiptilt.dm import (
     ActuatorDM,
     ActuatorLattice,
 )
-from tiptilt.hwo_sim import HwoSimSpeckleField, load_hwo_sim, segment_zernike_series
+from tiptilt.hwo_sim import (
+    HwoSimSpeckleField,
+    hwo_sim_star,
+    load_hwo_sim,
+    segment_zernike_series,
+)
 from tiptilt.lowfs import lowfs_calibrate
 from tiptilt.multichannel import (
     FeedForwardController,
@@ -80,6 +85,7 @@ __all__ = [
     "correlated_drift_field",
     "creep_trajectory",
     "frozen_flow_sequence",
+    "hwo_sim_star",
     "load_hwo_sim",
     "lowfs_calibrate",
     "ou_covariance",

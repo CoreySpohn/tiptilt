@@ -54,8 +54,9 @@ basis and the residual interface.
   elapsed seconds would lose the sample spacing in float32.
 - **hwo_sim reader** (`hwo_sim`): `load_hwo_sim` reads an hwo_sim linear
   E-field directory (nominal field and sensitivity matrix on the dark-zone
-  pixel list), and `HwoSimSpeckleField` evaluates it as a speckle field with a
-  sinusoid or tabulated drift.
+  pixel list), `hwo_sim_star` makes it an optic for a telescope with a known
+  history of the wavefront, and `HwoSimSpeckleField` evaluates it as a speckle
+  field with a sinusoid or tabulated drift.
 - **Sensing** (`sensing`): pairwise probes and the per-pixel field solve, a
   per-pixel Kalman field filter, and Zernike wavefront sensor reconstruction.
 - **Pointing** (`lowfs`): `lowfs_calibrate` builds the response matrix of a

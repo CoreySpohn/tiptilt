@@ -32,6 +32,9 @@ flat per-(segment, Zernike) coefficient series, such as a fit of a
 structural-thermal wavefront history to the format's own basis, into the
 tabulated form. Which form is in use is a provenance fact about every rendered
 frame, so :attr:`HwoSimSpeckleField.drift_is_tabulated` reports it.
+
+:func:`hwo_sim_star` makes a delivery into an optic instead, for a camera whose
+telescope has a ``WavefrontHistory``.
 """
 
 import copy
@@ -50,8 +53,11 @@ from hwoutils.numerics import COARSEST, is_uniform
 from hwoutils.precision import like
 from jax.typing import ArrayLike
 from jaxtyping import Array
+from optixstuff.delivered_star import DeliveredStar
 from optixstuff.grids import Frame, Image, Measure, PixelGrid
+from optixstuff.optics import AbstractOptics
 from optixstuff.speckle import AbstractSpeckleField, SpeckleRealization
+from optixstuff.spectral import Band
 from optixstuff.status import NO_LINEAR_BOUND
 
 from ._table_clock import _TableClock
@@ -269,6 +275,71 @@ def segment_zernike_series(
         coeffs = coeffs - coeffs.mean(axis=0, keepdims=True)
     order = np.argsort(time_s)
     return time_s[order], jnp.asarray(coeffs[order])
+
+
+def hwo_sim_star(
+    delivery: dict,
+    rest: AbstractOptics,
+    *,
+    contrast_to_flux_fraction: float,
+    reach_nm: ArrayLike,
+    diameter_arcsec: float,
+    band: Band | None = None,
+) -> DeliveredStar:
+    """Make a delivery into an optic, which plays a history of the wavefront.
+
+    ::
+
+        delivery = load_hwo_sim(folder, wavelengths_nm=nms, frame=frame, num_zern=11)
+        star = hwo_sim_star(
+            delivery, package, contrast_to_flux_fraction=peak, reach_nm=1.0,
+            diameter_arcsec=0.0,
+        )
+        time_s, nm = segment_zernike_series(time_s, series, num_seg=19, num_zern=11)
+        nm = nm.reshape(len(nm), -1)
+        history = WavefrontHistory(star.names, start_s + time_s, nm, held="linear")
+
+    The files hold the dark zone only. A pixel that needs a sample from outside of it is
+    marked as unknown, and holds no zero that could pass for a dark one.
+
+    Args:
+        delivery: What :func:`load_hwo_sim` returns.
+        rest: The optic for planets, dust and sky, such as a table of images.
+        contrast_to_flux_fraction: Share of a star's light, of all that falls onto the
+            entrance pupil, that the brightest pixel of its image without the mask gets,
+            for a pixel as large as the samples here. It takes the files' contrast to
+            light, and nothing else does.
+        reach_nm: How far a mode may move before the files are no longer the truth. They
+            do not say.
+        diameter_arcsec: Diameter of the star that the files were made for, 0 for a
+            point. They do not say that either.
+        band: Wavelengths to use it for, or None for those between the delivered ones.
+
+    Returns:
+        The optic. Its modes are named after the segment, from 0, and the Noll index,
+        from 1, in the order of the files.
+    """
+    e0, gain, grid = delivery["E0"], delivery["G"], delivery["grid"]
+    wavelengths_nm = np.asarray(delivery["wavelengths_nm"], dtype=float)
+    order, (segments, terms) = np.argsort(wavelengths_nm), gain.shape[2:]
+    # The files are per pixel, and the optic takes light per square lambda/D.
+    root = math.sqrt(contrast_to_flux_fraction / grid.pixel_area)
+    response = np.moveaxis(gain.reshape(*gain.shape[:2], -1), 2, 0)[:, order, None]
+    response *= root  # the line above made a copy, and another one may not fit
+    return DeliveredStar(
+        rest,
+        grid=grid,
+        wavelengths_nm=wavelengths_nm[order],
+        names=[
+            f"segment {i}, Noll {j + 1}" for i in range(segments) for j in range(terms)
+        ],
+        field=root * e0[order, None],
+        response=response,
+        reach_nm=reach_nm,
+        diameter_arcsec=diameter_arcsec,
+        band=band,
+        known=delivery["dark_zone"],
+    )
 
 
 def _optional_float_leaf(value):
