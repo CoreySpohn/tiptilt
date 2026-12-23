@@ -148,39 +148,6 @@ is a line, and it matters where the line lies:
    frames. Light that moves within a frame is a part of the law, and with 4 parts a
    sixteenth of it is missing from the frames.
 
-## Replaying a residual through the renderer
-
-A speckle field belongs to one configuration of an `optixstuff.Observatory`.
-Every field carries a static `epoch`, its own day zero, and `epoch_d` counts
-days from it. The renderer states the event on that epoch with
-`Exposure.on_epoch(field.epoch)`, so the hardware clock never reads a scene
-epoch. Pass the epoch that `epoch_d` was measured from when you build a field.
-The replay is signed: the residual adds to the calibrated stellar floor of the
-coronagraph and can lower it where it interferes against the nominal field.
-
-The block below needs a coronagraph, a detector and a scene, which are built
-elsewhere, so it is not run here.
-
-```python notest
-import coronagraphoto as cp
-from hwoutils.epoch import Epoch
-
-from tiptilt import TabulatedSpeckleField
-
-# response: an optixstuff.FocalResponse of the optic; eps_table_nm: (T, M)
-epoch = Epoch(2451545.0)
-residual = TabulatedSpeckleField(response, times_s, eps_table_nm, epoch=epoch)
-observatory = eqx.tree_at(
-    lambda o: o.instruments[0].speckle,
-    observatory,
-    residual,
-    is_leaf=lambda v: v is None,
-)
-exposure = cp.build_exposure(bands, epoch=epoch, instrument="imager", time_d=0.0)
-sampling = cp.build_sampling(observatory, exposure, scene=scene)
-rates = cp.expected(scene, observatory, exposure, sampling=sampling)
-```
-
 ## Layout
 
 - `src/tiptilt/` -- the package.
