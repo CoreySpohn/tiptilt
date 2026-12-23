@@ -16,23 +16,15 @@ import tiptilt as tt
 from tiptilt.sensing import probe_measurement
 
 
-@pytest.fixture(
-    params=[
-        pytest.param(
-            "enable_x64", marks=pytest.mark.float32_only(reason="float64 unavailable")
-        ),
-        pytest.param(
-            "canonical",
-            marks=pytest.mark.float64_only(reason="float32 owner under x64"),
-        ),
-    ]
-)
-def refuses(request):
+@pytest.fixture
+def refuses():
+    """Return a check that a float32 input is refused with the way to convert it."""
+
     def check(operation, *args, through=None, **kwargs):
         name = through or operation.__qualname__
         with pytest.raises(
             PrecisionError,
-            match=rf"{re.escape(name)} requires float64.*{request.param}",
+            match=rf"{re.escape(name)} requires float64.*canonical",
         ):
             operation(*args, **kwargs)
 

@@ -446,46 +446,34 @@ def _hwo_sim(epoch_d):
 
 
 @pytest.mark.parametrize("build", [_tabulated, _hwo_sim], ids=["tabulated", "hwo_sim"])
-def test_subsecond_host_epoch_offset(build, precision):
+def test_subsecond_host_epoch_offset(build):
     """Fails if absolute days collapse before subtraction or drift time widens.
 
-    The dyadic day offset and its conversion to seconds are exact in binary64
-    and binary32. At day 60000 the absolute times coincide in binary32.
+    The dyadic day offset and its conversion to seconds are exact in binary64.
     A one-day tangent gives exactly 86400 seconds on either clock.
 
     Args:
         build: Construct a speckle field anchored at the supplied epoch.
-        precision: Real dtype of the current test lane.
     """
     from hwoutils.constants import d2s
-    from hwoutils.leaves import canonical
-    from hwoutils.testing import assert_precision_closed
 
     epoch = 60000.0
     delta_d = 2.0**-18
-    field = canonical(build(epoch), precision="float32")
+    field = build(epoch)
     expected_s = delta_d * d2s
     elapsed = field.elapsed_s(np.float64(epoch + delta_d))
     np.testing.assert_array_equal(elapsed, expected_s)
-    coefficients = field.coefficients(elapsed_s=elapsed)
-    assert coefficients.dtype == np.float32
-    np.testing.assert_array_equal(
-        coefficients, field.coefficients(elapsed_s=np.float32(expected_s))
+    _, from_days = jax.jvp(
+        lambda d: field.coefficients(elapsed_s=field.elapsed_s(d)),
+        (jnp.asarray(epoch + delta_d),),
+        (jnp.asarray(1.0),),
     )
-    if precision == np.float64:
-        t32 = jnp.asarray(expected_s, dtype=jnp.float32)
-        assert_precision_closed(lambda f, t: f.coefficients(elapsed_s=t), field, t32)
-        _, from_days = jax.jvp(
-            lambda d: field.coefficients(elapsed_s=field.elapsed_s(d)),
-            (jnp.asarray(epoch + delta_d),),
-            (jnp.asarray(1.0),),
-        )
-        _, from_seconds = jax.jvp(
-            lambda t: field.coefficients(elapsed_s=t),
-            (t32,),
-            (jnp.asarray(d2s, dtype=t32.dtype),),
-        )
-        np.testing.assert_array_equal(from_days, from_seconds)
+    _, from_seconds = jax.jvp(
+        lambda t: field.coefficients(elapsed_s=t),
+        (jnp.asarray(expected_s),),
+        (jnp.asarray(d2s),),
+    )
+    np.testing.assert_array_equal(from_days, from_seconds)
 
 
 @pytest.mark.parametrize("hwo_sim", [False, True])

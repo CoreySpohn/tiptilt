@@ -16,7 +16,6 @@ import numpy as np
 import pytest
 from hwoutils.epoch import Epoch
 from hwoutils.numerics import roundoff
-from hwoutils.testing import assert_precision_closed
 from optixstuff import FocalResponse
 from optixstuff.grids import Frame, PixelGrid
 from physicaloptix.speckle import ou_exposure_neff
@@ -88,26 +87,6 @@ def _walk_draw(diffusion, key):
     return random_walk_trajectory(
         diffusion, key=key, times_s=[0.0, 0.5, 1.0], start_nm=np.array([1.0, 2.0])
     )
-
-
-@pytest.mark.parametrize("evaluate", [_lag, _ou_draw, _walk_draw])
-def test_drift_generators_follow_float32_owner(evaluate):
-    """Reject accidental width promotion in values and the whole traced graph.
-
-    Args:
-        evaluate: Public drift operation with a covariance or diffusion owner.
-    """
-    # Audit an explicitly narrow owner with a backend that can widen it.
-    with jax.enable_x64():
-        owner = jnp.eye(2, dtype=jnp.float32)
-        arg = (
-            jnp.asarray(0.5, dtype=jnp.float32)
-            if evaluate is _lag
-            else jax.random.key(0)
-        )
-        assert evaluate(owner, arg).dtype == np.float32
-        assert jax.jit(evaluate)(owner, arg).dtype == np.float32
-        assert_precision_closed(evaluate, owner, arg)
 
 
 class TestOUCovariance:

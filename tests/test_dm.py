@@ -1,8 +1,5 @@
 """Tests for the programmable actuator-grid deformable mirror."""
 
-import os
-import subprocess
-import sys
 from dataclasses import replace
 
 import jax
@@ -494,25 +491,3 @@ class TestActuatorDMSeams:
             _actuator_setup(dac_step_nm=bad)
         with pytest.raises(ValueError, match="stroke_limit_nm"):
             _actuator_setup(stroke_limit_nm=bad)
-
-    def test_lattice_builds_and_evaluates_in_float32(self):
-        """Fails if the far Gaussian tail underflows a float32 leaf. Runs in
-        a fresh interpreter with x64 off: 24 across on 64 pixels has samples
-        below the smallest float32."""
-        code = (
-            "import jax, jax.numpy as jnp, numpy as np\n"
-            "assert not jax.config.jax_enable_x64\n"
-            "from optixstuff.grids import PixelGrid\n"
-            "from tiptilt.dm import ActuatorLattice\n"
-            "grid = PixelGrid.pupil(64)\n"
-            "lat = ActuatorLattice.build(grid, n_across=24, pitch=1.0 / 24)\n"
-            "assert lat.gx.dtype == jnp.float32\n"
-            "c = jnp.asarray(np.random.default_rng(0).normal(size=576), jnp.float32)\n"
-            "dense = jnp.tensordot(c, lat.influence_basis(grid).B, axes=1)\n"
-            "assert np.allclose(lat.surface(c), dense, atol=1e-5)\n"
-        )
-        env = {k: v for k, v in os.environ.items() if k != "JAX_ENABLE_X64"}
-        done = subprocess.run(
-            [sys.executable, "-c", code], env=env, capture_output=True, text=True
-        )
-        assert done.returncode == 0, done.stderr

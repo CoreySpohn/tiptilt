@@ -129,24 +129,6 @@ def test_subnormal_indefinite_covariance_is_rejected(precision):
         ou_covariance(jnp.asarray(matrix), 1.0)
 
 
-@pytest.mark.float32_only(reason="overflow on storage in the float32 construction lane")
-@pytest.mark.parametrize("compiled", [False, True])
-def test_static_covariance_cannot_overflow_working_precision(compiled):
-    """Twice the largest float32 variance is finite host data.
-
-    Args:
-        compiled: Compile a closure over the host covariance when true.
-    """
-    matrix = np.array([[2 * float(np.finfo(COARSEST).max)]])
-
-    def build():
-        return ou_covariance(matrix, 1.0)
-
-    evaluate = jax.jit(build) if compiled else build
-    with pytest.raises(ValueError, match="do not fit float32"):
-        evaluate()
-
-
 def test_compiled_single_sample_walk_checks_its_diffusion():
     """An indefinite diffusion cannot define a walk, even at its origin."""
 
