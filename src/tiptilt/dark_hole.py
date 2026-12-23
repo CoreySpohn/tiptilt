@@ -3,7 +3,8 @@
 The loop makes no image. The caller gives a function ``(truth, command, key) -> (truth,
 frame)``, such as a camera with a sky behind a drifting telescope, and the loop holds
 what it believes: how the star's field answers named modes (a ``StarField``), how
-those modes drift (a ``priorities.Process``), and where they are now (a ``Gaussian``).
+those modes drift (a ``priorities.Process``), and where they are now (a ``Gaussian``
+about ``drift.states``: the modes, and with a settling time the leads of their drives).
 
 **What a frame says.** Let ``F`` be the field that the loop expects of the star at the
 command and the predicted drift ``m``, and ``J`` its response to the drift. The light of
@@ -188,17 +189,18 @@ class Held(eqx.Module):
     The leading axes are steps and the frames of a step.
 
     Attributes:
-        modes: The drifting modes.
+        states: The drifting states: the modes, and with a settling time the lead of
+            the drive of each.
         command_nm: Command of each frame, dither included, ``(S, K, A)``. Record it in
             the exposure.
-        drift_nm: Mean of each mode in the window of a frame, as the loop believed it
-            after it had seen the step, ``(S, K, M)``.
-        root_nm: Root of the covariance of that, ``(S, K, M, R)``.
+        drift_nm: Mean of each state in the window of a frame, as the loop believed it
+            after it had seen the step, ``(S, K, P)``.
+        root_nm: Root of the covariance of that, ``(S, K, P, R)``.
         frames: What the caller's function returned.
         status: Why a step was refused, or 0. A refused step changes no belief.
     """
 
-    modes: tuple[str, ...] = eqx.field(static=True)
+    states: tuple[str, ...] = eqx.field(static=True)
     command_nm: Array
     drift_nm: Array
     root_nm: Array
@@ -217,9 +219,9 @@ class Held(eqx.Module):
             identities: Names of the exposures, in the order of time.
 
         Returns:
-            A belief about ``"identity:mode"``. It leaves out how windows vary together.
+            A belief about ``"identity:state"``, without how windows vary together.
         """
-        names = [f"{one}:{mode}" for one in identities for mode in self.modes]
+        names = [f"{one}:{state}" for one in identities for state in self.states]
         roots = self.root_nm.reshape(-1, *self.root_nm.shape[-2:])
         root = jax.scipy.linalg.block_diag(*roots)
         return Gaussian(names, self.drift_nm.ravel(), root)
@@ -282,10 +284,10 @@ class DarkHoleLoop(eqx.Module):
         return cls(star, drift, held, gain, hole, frame_s, gap_s, noise_e2, passes)
 
     def predict(self, belief: Gaussian, gaps_s) -> Gaussian:
-        """Carry a belief through the next frames, and add ``"k:mode"`` for each.
+        """Carry a belief through the next frames, and add ``"k:state"`` for each.
 
         Args:
-            belief: What is known about the drifting modes now.
+            belief: What is known about the drifting states now.
             gaps_s: Time in front of each frame.
         """
         for k, gap_s in enumerate(gaps_s):
@@ -294,7 +296,8 @@ class DarkHoleLoop(eqx.Module):
 
     def control(self, ahead: Gaussian, dithers_nm: Array) -> Array:
         """Return the command of each frame, ``(K, A)``, for its predicted drift."""
-        drift_nm = ahead.mean[len(self.drift.names) :].reshape(len(dithers_nm), -1)
+        windows = ahead.mean[len(self.drift.states) :].reshape(len(dithers_nm), -1)
+        drift_nm = windows[:, : len(self.drift.names)]  # the mirror holds no lead
         return self.held.mean_nm + drift_nm @ self.gain.T + dithers_nm
 
     def _law(self, answers, ahead, commands_nm, about) -> SetLaw:
@@ -307,10 +310,10 @@ class DarkHoleLoop(eqx.Module):
             about: Belief with the names of ``ahead`` about whose mean the light is
                 expanded. It moves the line and not the prior.
         """
-        count = len(self.drift.names)
+        count, size = len(self.drift.names), len(self.drift.states)
 
         def frame(k):
-            rows = jnp.arange(count) + (k + 1) * count
+            rows = jnp.arange(count) + (k + 1) * size
             mean, root = about.mean[rows], about.root[rows]
             command = Wavefront(self.held.names, commands_nm[k])
             now = command + Wavefront(self.drift.names, mean)
@@ -322,7 +325,7 @@ class DarkHoleLoop(eqx.Module):
             return light - slopes @ mean, slopes, light + unsure + self.noise_e2
 
         frames = len(commands_nm)
-        reads = [[(k + 1) * count + m for m in range(count)] for k in range(frames)]
+        reads = [[(k + 1) * size + m for m in range(count)] for k in range(frames)]
         return _expect(*jax.lax.map(frame, jnp.arange(frames)), ahead, reads)
 
     def sense(self, ahead, commands_nm, data, status) -> tuple[Gaussian, Array]:
@@ -370,7 +373,7 @@ class DarkHoleLoop(eqx.Module):
                 new function compiles anew, and an ``equinox.Module`` with new values
                 not.
             truth: Whatever the function hands from one frame to the next.
-            belief: What is known about the drifting modes, such as
+            belief: What is known about the drifting states, such as
                 ``drift.stationary()``. Other coordinates are dropped.
             dithers_nm: What is added to the command, ``(S, K, A)``. A step needs two
                 frames at least, since the light that belongs to a pixel takes one.
@@ -380,8 +383,8 @@ class DarkHoleLoop(eqx.Module):
         Returns:
             The truth and the belief at the end, and a :class:`Held`.
         """
-        modes = self.drift.names
-        count = len(modes)
+        states = self.drift.states
+        count = len(states)
 
         def step(carry, item):
             truth, belief = carry
@@ -398,22 +401,22 @@ class DarkHoleLoop(eqx.Module):
             truth, frames = jax.lax.scan(one, truth, (commands, keys))
             after, status = self.sense(ahead, commands, frames.data, frames.status)
             windows = [
-                after.select([f"{k}:{mode}" for mode in modes])
+                after.select([f"{k}:{state}" for state in states])
                 for k in range(len(dithers))
             ]
             held = Held(
-                modes,
+                states,
                 commands,
                 jnp.stack([w.mean for w in windows]),
                 jnp.stack([w.root for w in windows]),
                 frames,
                 status,
             )
-            return (truth, after.select(modes)), held
+            return (truth, after.select(states)), held
 
-        belief = belief.select(modes)
+        belief = belief.select(states)
         if belief.root.shape != (count, count):
-            raise ValueError(f"expected a root with a column for each of {modes}")
+            raise ValueError(f"expected a root with a column for each of {states}")
         if dithers_nm.ndim != 3 or not dithers_nm.shape[0] or dithers_nm.shape[1] < 2:
             raise ValueError("expected steps of two frames or more, as (S, K, A)")
         steps = len(dithers_nm)
