@@ -647,7 +647,7 @@ def test_a_step_has_derivatives(world):
     assert np.all(np.abs(slope) > 1e-3 * left(jnp.zeros(3)))
 
 
-def _small(tau_s=2e4):
+def _small(tau_s=2e4, settle_s=None):
     """A loop on 6 x 6 pixels with three mirror modes, one drift and no camera."""
     rng = np.random.default_rng(0)
     parts = rng.normal(size=(2, 4, 1, 6, 6))
@@ -659,7 +659,7 @@ def _small(tau_s=2e4):
     hole = jnp.ones((6, 6), bool).at[0].set(False)
     return DarkHoleLoop.build(
         star,
-        Process(("ripple",), [0.02], [tau_s]),
+        Process(("ripple",), [0.02], [tau_s], settle_s),
         Wavefront(names[:3], jnp.zeros(3)),
         1.0,
         hole=hole,
@@ -702,6 +702,36 @@ def test_a_refused_step_keeps_the_prediction():
     np.testing.assert_allclose(found, window[0], rtol=1e-12)
     np.testing.assert_allclose(slope, window[0] / 0.1, rtol=1e-12)
     np.testing.assert_array_equal(status, NONFINITE)
+
+
+def test_a_loop_holds_the_states_of_a_smooth_drift():
+    """Fails if the mirror is commanded from a lead of the drive, or a lead is dropped.
+
+    With a settling time far below a frame the mode follows at once, and the loop has
+    to do what it does without one. It holds the leads all the same.
+    """
+
+    def look(clock_s, command, key):
+        data = 40.0 + jax.random.normal(key, (6, 6))
+        return clock_s, Frame("seen", data, jnp.zeros((6, 6), int))
+
+    def held(settle_s):
+        loop = _small(settle_s=settle_s)
+        dithers = 0.01 * jax.random.normal(jax.random.key(0), (2, 4, 3))
+        start = look, 0.0, loop.drift.stationary()
+        _, belief, night = loop.hold(
+            *start, dithers, jax.random.key(1), first_gap_s=GAP_S
+        )
+        return belief, night
+
+    (rough, plain), (smooth, led) = held(None), held([1e-6])
+    assert led.states == smooth.names == ("ripple", "ripple:lead")
+    assert (
+        led.about(["a", "b", "c", "d", "e", "f", "g", "h"]).names[1] == "a:ripple:lead"
+    )
+    np.testing.assert_allclose(led.command_nm, plain.command_nm, rtol=1e-6)
+    np.testing.assert_allclose(led.drift_nm[..., 0], plain.drift_nm[..., 0], rtol=1e-6)
+    np.testing.assert_allclose(smooth.mean[:1], rough.mean, rtol=1e-6)
 
 
 def test_what_a_loop_refuses():
