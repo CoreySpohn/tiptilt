@@ -1,6 +1,6 @@
 """Tests for the mode-coefficient trajectory builders.
 
-These generate the ``eps_table`` a :class:`TabulatedSpeckleField` replays. The
+These generate the table that a ``WavefrontHistory`` plays. The
 statistical assertions run a vmapped ensemble of independent trajectories, so
 the tolerances are set by the ensemble size (a variance estimated from ``n``
 samples scatters by ``sqrt(2/n)``), not by any discretization: the OU recursion
@@ -14,14 +14,10 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from hwoutils.epoch import Epoch
 from hwoutils.numerics import roundoff
-from optixstuff import FocalResponse
-from optixstuff.grids import Frame, PixelGrid
 from physicaloptix.speckle import ou_exposure_neff
 
 from tiptilt.speckle import (
-    TabulatedSpeckleField,
     compose_trajectories,
     creep_trajectory,
     ou_covariance,
@@ -29,8 +25,6 @@ from tiptilt.speckle import (
     ou_trajectory,
     random_walk_trajectory,
 )
-
-EPOCH = Epoch()
 
 N_ENS = 8000
 
@@ -617,46 +611,6 @@ class TestComposeTrajectories:
             compose_trajectories()
 
 
-class TestFeedsATabulatedField:
-    """The builders exist to fill ``TabulatedSpeckleField``: check the seam."""
-
-    def test_two_regime_drift_drives_a_field(self):
-        rng = np.random.default_rng(3)
-        m, ny, nx = 2, 3, 3
-        g = jnp.asarray(rng.standard_normal((m, ny, nx)) * (1 + 1j))
-        e_nom = jnp.asarray(rng.standard_normal((ny, nx)) * (1 + 1j))
-        times = jnp.arange(0.0, 3600.0, 60.0)
-        eps_table = compose_trajectories(
-            ou_trajectory(
-                jnp.asarray([[0.04, 0.0], [0.0, 0.01]]),
-                jnp.asarray([300.0, 3000.0]),
-                key=jax.random.PRNGKey(0),
-                times_s=times,
-            ),
-            creep_trajectory(jnp.asarray([1e-5, 0.0]), times_s=times),
-        )
-        field = TabulatedSpeckleField(
-            FocalResponse(
-                e_nom,
-                g,
-                PixelGrid.regular(
-                    e_nom.shape, 0.25, "lod", frame=Frame(500.0, 1.0, "circumscribed")
-                ),
-                0.25**2,
-                500.0,
-                wavelength_law="opd",
-            ),
-            times,
-            eps_table,
-            epoch=EPOCH,
-        )
-        early = field.realize(wavelength_nm=500.0, elapsed_s=0.0).image.data
-        late = field.realize(wavelength_nm=500.0, elapsed_s=3000.0).image.data
-        assert early.shape == (ny, nx)
-        assert jnp.all(jnp.isfinite(late))
-        assert not jnp.allclose(early, late)
-
-
 class TestOUExposureNeff:
     """Closed-form exposure averaging for the OU process.
 
@@ -807,78 +761,3 @@ class TestOUInnovation:
         scale = np.sqrt(np.outer(past.var(axis=0), residual.var(axis=0)))
         cross = (past[:, :, None] * residual[:, None, :]).mean(axis=0) / scale
         np.testing.assert_allclose(cross, 0.0, atol=0.03)
-
-
-class TestExposureAveragingOnARealField:
-    """The inherited ``realize_average`` on a concrete tabulated field."""
-
-    @staticmethod
-    def _field(times, eps_table):
-        rng = np.random.default_rng(5)
-        g = jnp.asarray(rng.standard_normal((2, 4, 4)) * (1 + 1j))
-        e_nom = jnp.asarray(rng.standard_normal((4, 4)) * (1 + 1j))
-        return TabulatedSpeckleField(
-            FocalResponse(
-                e_nom,
-                g,
-                PixelGrid.regular(
-                    e_nom.shape, 0.25, "lod", frame=Frame(500.0, 1.0, "circumscribed")
-                ),
-                0.25**2,
-                500.0,
-                wavelength_law="opd",
-            ),
-            times,
-            eps_table,
-            epoch=EPOCH,
-        )
-
-    def test_matches_the_hand_averaged_midpoints(self):
-        """Four samples have at most three additions in either summation order.
-
-        Compare their means on the unsigned sample scale. Division by four
-        is exact and cannot obscure cancellation between midpoints.
-        """
-        times = jnp.asarray(np.linspace(0.0, 400.0, 41))
-        eps = ou_trajectory(jnp.eye(2), 60.0, key=jax.random.PRNGKey(0), times_s=times)
-        field = self._field(times, eps)
-        got = field.realize_average(
-            wavelength_nm=600.0, exposure_s=100.0, n_sub=4
-        ).image.data
-        samples = np.array(
-            [
-                field.realize(wavelength_nm=600.0, elapsed_s=t).image.data
-                for t in (12.5, 37.5, 62.5, 87.5)
-            ],
-            dtype=np.float64,
-        )
-        expected = samples.mean(axis=0)
-        bound = roundoff(abs(samples).mean(axis=0), n_ops=3, dtype=got.dtype)
-        assert np.all(abs(np.asarray(got) - expected) <= bound)
-
-    def test_averaging_suppresses_the_fluctuation_it_should(self):
-        """An exposure spanning many decorrelation times averages the speckle
-        down; a short one does not. The direction and rough size follow
-        ou_exposure_neff, which is the point of having the diagnostic."""
-        tau = 40.0
-        times = jnp.asarray(np.linspace(0.0, 4000.0, 2001))
-        spread = []
-        for exposure in (0.05 * tau, 40.0 * tau):
-            values = []
-            for seed in range(24):
-                eps = ou_trajectory(
-                    jnp.eye(2), tau, key=jax.random.PRNGKey(seed), times_s=times
-                )
-                field = self._field(times, eps)
-                values.append(
-                    float(
-                        jnp.mean(
-                            field.realize_average(
-                                wavelength_nm=600.0, exposure_s=exposure, n_sub=32
-                            ).image.data
-                        )
-                    )
-                )
-            spread.append(np.std(values))
-        assert spread[1] < 0.5 * spread[0]
-        assert float(np.asarray(ou_exposure_neff(tau, 40.0 * tau))[0]) > 15.0

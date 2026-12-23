@@ -20,11 +20,9 @@ engine (`physicaloptix`) deliberately leaves out:
 
 1. **Aberration generation.** A physically meaningful mode basis (segment
    piston/tip/tilt, deformable-mirror influence functions, Zernikes) plus
-   per-mode temporal statistics produce a drifting wavefront-error realization.
-   It is delivered as a time-varying speckle residual implementing the
-   `optixstuff.AbstractSpeckleField` contract, built on the `(E_nom, G)`
-   linearization `physicaloptix` provides, so the image and yield layers consume
-   it unchanged.
+   per-mode temporal statistics produce a drifting wavefront: a table of the
+   modes against time. An `optixstuff` `WavefrontHistory` holds it, and the
+   telescope of a camera plays it through any optic that knows the modes.
 2. **Wavefront control.** Focal-plane and low-order sensing, control laws over a
    dark-zone linearization, deformable-mirror models, and a loop that holds a
    dark hole on science frames. Sensing, controller design and closed-loop
@@ -33,7 +31,7 @@ engine (`physicaloptix`) deliberately leaves out:
    instructions for converting it.
 
 Space wavefront control is the priority; atmospheric turbulence shares the mode
-basis and the residual interface.
+basis.
 
 ## What is here
 
@@ -42,21 +40,19 @@ basis and the residual interface.
   and detector noise in them. It believes a `priorities.Process` about the drift
   and an `optixstuff` `StarField` about the optics, and it hands on the commands and the drift
   that a joint fit of the frames needs. See below.
-- **Aberration sources** (`speckle`, `turbulence`): a stationary
-  spectrally-factorized drift field, a tabulated replay field, and von Karman / frozen-flow screens. Trajectory
-  builders fill the replay field: an exact per-mode Ornstein-Uhlenbeck process
+- **Aberration sources** (`speckle`, `turbulence`): paths of the modes as tables
+  for a history, and von Karman / frozen-flow screens. There is an exact per-mode
+  Ornstein-Uhlenbeck process with a covariance between the modes
   (autocorrelation `exp(-lag/tau)` at every lag and every step size, which the
-  spectral synthesis only approximates over a few decorrelation times), plus
-  the non-stationary regimes it cannot express at all -- a random walk whose
-  variance grows in time, and one-sided creep with a skewed marginal. For
-  spectral synthesis, grids with distinct lines that collapse in float32
-  require float64. Pass concrete host times to replay fields when absolute
-  elapsed seconds would lose the sample spacing in float32.
+  sum of cosines that `physicaloptix.SpeckleProcess` draws only approximates over
+  a few decorrelation times), plus the non-stationary regimes that no spectrum
+  can express at all -- a random walk whose variance grows in time, and one-sided
+  creep with a skewed marginal.
 - **hwo_sim reader** (`hwo_sim`): `load_hwo_sim` reads an hwo_sim linear
   E-field directory (nominal field and sensitivity matrix on the dark-zone
   pixel list), `hwo_sim_star` makes it an optic for a telescope with a known
-  history of the wavefront, and `HwoSimSpeckleField` evaluates it as a speckle
-  field with a sinusoid or tabulated drift.
+  history of the wavefront, and `segment_zernike_series` shapes the series of its
+  modes for that history.
 - **Sensing** (`sensing`): pairwise probes and the per-pixel field solve, a
   per-pixel Kalman field filter, and Zernike wavefront sensor reconstruction.
 - **Pointing** (`lowfs`): `lowfs_calibrate` builds the response matrix of a

@@ -1,135 +1,39 @@
-"""The tiptilt speckle-field family: aberration realizations as residuals.
+"""Drifts of a wavefront: random paths of its modes, as tables for a history.
 
-These implement optixstuff's ``LinearSpeckleField`` on top of the
-``(E_nom, G)`` linearization a propagation engine provides, differing only in
-how they source the drifting mode coefficients ``eps(t)``.
+Each builder returns the modes at some times, one row per time and one column per
+mode, for a ``WavefrontHistory`` of optixstuff, which a telescope plays:
 
-``correlated_drift_field`` covers stationary drift with a target cross-mode
-covariance (segment or Zernike statistics coupled by a screen), which the
-per-mode-independent ``SpeckleProcess`` cannot: it synthesizes a correlated
-spectral realization and reuses physicaloptix's analytic cosine-sum field. Its
-covariance guarantee is ensemble-mean, so it fits broadband, whitish drift; a
-single realization of a red PSD is unrepresentative (see the function docstring).
-
-``TabulatedSpeckleField`` replays a precomputed coefficient trajectory. It is
-the escape hatch for drift a stationary spectral synthesis cannot represent --
-an autoregressive or random-walk process (variance growing in time), or any
-sampled time series (a STOP thermal run) -- which a finite sum of cosines with
-bounded, time-constant variance structurally cannot hold. The realization is
-fixed at construction and interpolated by elapsed time, so it stays
-deterministic and differentiable, as the contract requires.
-
-The trajectory builders fill that table. :func:`ou_trajectory` is the exact
-stationary process (per-mode Ornstein-Uhlenbeck, autocorrelation exactly
-``exp(-lag/tau_k)`` at every step size), and it is the right choice over the
-cosine-sum builders whenever long lags matter: a finite line sum is
-almost-periodic, so its kernel revives rather than decaying.
-:func:`random_walk_trajectory` and :func:`creep_trajectory` cover the
-non-stationary drift the stationary family cannot express at all -- variance
-growing in time, and one-sided creep with a skewed marginal --
-and :func:`compose_trajectories` sums them into the single table the field
-replays::
+:func:`ou_trajectory` is the exact stationary process with a covariance between the
+modes (per-mode Ornstein-Uhlenbeck, autocorrelation exactly ``exp(-lag/tau_k)`` at
+every step size). ``SpeckleProcess.draw`` of physicaloptix draws a stationary path
+from any spectrum, with modes that do not know of each other. It is a sum of lines,
+which revives at long lags, so the exact process is the right choice wherever these
+matter. :func:`random_walk_trajectory` and :func:`creep_trajectory` cover the
+non-stationary drift that no stationary spectrum can express -- variance growing in
+time, and one-sided creep with a skewed marginal -- and
+:func:`compose_trajectories` sums them into one table::
 
     times_s = jnp.arange(0.0, 8 * 3600.0, 60.0)
-    eps = compose_trajectories(
+    nm = compose_trajectories(
         ou_trajectory(covariance_nm2, timescales_s, key=key, times_s=times_s),
         creep_trajectory(rates_nm_per_s, times_s=times_s),
     )
-    response = FocalResponse(
-        e_nom, G, grid, e_in, grid.frame.reference_wavelength_nm, wavelength_law="opd"
-    )
-    field = TabulatedSpeckleField(response, times_s, eps)
+    history = WavefrontHistory(names, times_s, nm, held="linear")
+    telescope = Telescope(area_m2, history=history)
 
-Every field returns the status word of each realization with its image. A
-field is in its linear range only where its response carries a remainder
-record that bounds the displacement within the tolerance; a response with no
-record, such as a replayed tangent, reports ``NO_LINEAR_BOUND``. tiptilt
-itself reads no word: the renderer that turns a field into rates merges it.
+Between two samples the history puts the light on a line. It is right on average at
+any step, and ``SpeckleProcess.draw`` says how fine the times have to be for one
+exposure.
 """
-
-import warnings
 
 import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
 from hwoutils import linalg
-from hwoutils.interpolation import interp_linear
 from hwoutils.leaves import as_float_leaf, is_traced
 from hwoutils.numerics import COARSEST, eps
-from hwoutils.precision import host_build, like, require_float64
-from jaxtyping import Array
-from optixstuff import FocalResponse, LinearSpeckleField
-from optixstuff.spectral import trapezoid_weights
-from physicaloptix import AnalyticSpeckleField
-
-from ._table_clock import _TableClock
-
-# Below this effective frequency count a single frozen realization's modal
-# covariance is an unreliable sample of the target (scatter ~ 1/sqrt(N_eff)).
-_NEFF_WARN = 8.0
-
-
-def _line_powers(frequencies_hz, psd):
-    """Per-line temporal power from a PSD sampled on a frequency grid.
-
-    ``psd`` is a power spectral DENSITY, so the power carried by line ``j`` is
-    ``S(f_j) df_j`` for the grid's quadrature widths, not the bare ordinate
-    ``S(f_j)``. The distinction is invisible on a uniform grid (the widths are
-    a constant that normalizes away) and decisive on a log grid, where using
-    the ordinate synthesizes ``S(f) / f`` instead of ``S(f)`` and the field
-    decorrelates far too slowly.
-
-    Args:
-        frequencies_hz: Frequency grid, shape ``(f,)``, increasing.
-        psd: Density sampled on that grid, shape ``(f,)``.
-
-    Returns:
-        The unnormalized per-line powers, a numpy array of shape ``(f,)``.
-
-    Raises:
-        ValueError: If the shapes disagree or the total power is not positive.
-    """
-    f = np.asarray(frequencies_hz, dtype=float)
-    power = np.asarray(psd, dtype=float)
-    if f.shape != power.shape:
-        raise ValueError(
-            f"frequencies_hz {f.shape} and psd {power.shape} must have the same shape"
-        )
-    # A singleton is a discrete line power, not a finite-span PSD integral.
-    if f.size > 1:
-        # The static quadrature determines both the draw weights and N_eff.
-        def widths(grid):
-            with jax.ensure_compile_time_eval():
-                return np.asarray(trapezoid_weights(grid))
-
-        df = host_build(widths, f, what="the line quadrature")
-        power = power * df
-    if float(power.sum()) <= 0.0:
-        raise ValueError("psd must have positive total power")
-    return power
-
-
-def _stored_frequencies(frequencies_hz):
-    """Build a checked frequency leaf that resolves each delivered line.
-
-    Distinct lines that collapse in float32 require float64 storage.
-
-    Args:
-        frequencies_hz: Concrete frequency grid in Hz.
-
-    Returns:
-        The frequency leaf at the synthesis precision.
-    """
-    with jax.ensure_compile_time_eval():
-        stored = as_float_leaf(frequencies_hz)
-        host = np.asarray(frequencies_hz)
-        grid = np.asarray(stored)
-        if np.any(
-            (host[..., 1:] != host[..., :-1]) & (grid[..., 1:] == grid[..., :-1])
-        ):
-            require_float64("distinct frequency lines in spectral synthesis", stored)
-        return stored
+from hwoutils.precision import like
 
 
 def _scale_covariance(matrix):
@@ -256,15 +160,6 @@ def _check_covariance(covariance_nm2, name="covariance_nm2"):
         return as_float_leaf(covariance_nm2)
 
 
-def _check_covariance_modes(covariance, n_modes, name):
-    """Match a covariance block to the modes its coefficients drive."""
-    shape = jnp.shape(covariance)
-    if shape != (n_modes, n_modes):
-        raise ValueError(
-            f"{name} has shape {shape} but the response has {n_modes} modes"
-        )
-
-
 def _check_timescales(timescales_s, n_modes):
     """Broadcast per-mode decorrelation timescales to ``(m,)`` and validate.
 
@@ -310,195 +205,6 @@ def _check_times(times_s):
     if times.size > 1 and not np.all(np.diff(times) > 0.0):
         raise ValueError("times_s must be strictly ascending")
     return times
-
-
-def _draw_correlated_spectrum(covariance_nm2, key, weights):
-    """Draw a correlated spectral realization: per-mode ``(amplitudes, phases)``.
-
-    Colors a circularly-symmetric complex-normal spectrum by a square root of
-    the target modal covariance so that the synthesized coefficient process
-    ``eps_k(t) = sum_j a_kj cos(2 pi f_j t + phi_kj)`` has equal-time covariance
-    ``covariance_nm2`` when the temporal ``weights`` sum to 2. The square root is
-    an eigendecomposition (``A = V diag(sqrt(max(lambda, 0)))``), robust to a
-    rank-deficient, positive-semidefinite covariance where a Cholesky would fail.
-
-    Args:
-        covariance_nm2: Target ``(m, m)`` equal-time modal covariance in nm^2.
-        key: A JAX PRNG key; the drawn realization is frozen into the result.
-        weights: Per-frequency temporal weights, shape ``(f,)``, summing to 2.
-
-    Returns:
-        ``(amplitudes, phases)``, each a real ``(m, f)`` array.
-    """
-    covariance = jnp.asarray(covariance_nm2)
-    factor = _psd_sqrt(covariance)
-    n_modes = covariance.shape[0]
-    n_freq = weights.shape[0]
-    key_real, key_imag = jax.random.split(key)
-    z = (
-        jax.random.normal(key_real, (n_modes, n_freq))
-        + 1j * jax.random.normal(key_imag, (n_modes, n_freq))
-    ) / jnp.sqrt(2.0)
-    c = jnp.sqrt(weights)[None, :] * (factor @ z)
-    return jnp.abs(c), jnp.angle(c)
-
-
-def correlated_drift_field(
-    response: FocalResponse,
-    covariance_nm2,
-    *,
-    key,
-    frequencies_hz,
-    psd,
-    epoch,
-    epoch_d=0.0,
-):
-    """Build a stationary speckle field with a target cross-mode covariance.
-
-    Reuses physicaloptix's analytic cosine-sum field, but synthesizes its
-    ``(amplitudes, phases)`` so the mode-coefficient process is a stationary
-    Gaussian process whose ENSEMBLE equal-time modal covariance is
-    ``covariance_nm2``, with ensemble power distributed over
-    ``frequencies_hz`` in proportion to ``psd``. This supplies the cross-mode
-    correlation (segment or Zernike statistics coupled by a screen) that the
-    per-mode-independent ``SpeckleProcess`` cannot.
-
-    The returned field is ONE frozen realization of that process. Its own
-    time-averaged modal covariance is an unbiased but random sample of
-    ``covariance_nm2`` with relative scatter ``~ 1/sqrt(N_eff)``, where
-    ``N_eff = (sum w)^2 / sum(w^2)`` is the participation ratio of the per-line
-    powers ``w = psd * df`` -- set by the PSD SHAPE
-    and the grid, not by the number of frequencies alone. A finite
-    cosine sum is also almost-periodic: its lag covariance revives on ``~1/df``.
-    So this is the right tool for broadband, whitish stationary drift (large
-    ``N_eff``); for a red PSD (``N_eff`` near 1), a genuine autoregressive /
-    random-walk process, or fidelity over long baselines, generate an explicit
-    trajectory and use :class:`TabulatedSpeckleField` instead. A low ``N_eff``
-    emits a warning. The coherent cross term needs float64 inputs (x64 enabled).
-
-    Args:
-        response: Caller-supplied monochromatic response defining the wavelength
-            law and mode order.
-        covariance_nm2: Target ``(m, m)`` real symmetric positive-semidefinite
-            ensemble modal covariance in squared coefficient units (nm^2 for OPD).
-        key: A JAX PRNG key freezing the drawn realization.
-        frequencies_hz: Temporal frequency grid, shape ``(f,)``.
-        psd: Temporal power spectral density at each frequency, shape ``(f,)``
-            (nonnegative, positive total; only its shape matters, it is
-            renormalized).
-        epoch: Day zero of the field's clock, an ``Epoch``. Pass the scene
-            epoch that ``epoch_d`` was measured from. In the float32 lane,
-            use the event epoch.
-        epoch_d: Days from ``epoch`` mapping to ``time_s = 0``. Default 0.0. The
-            renderer passes days on ``epoch`` obtained from the event with
-            ``Exposure.on_epoch``.
-
-    Returns:
-        A physicaloptix ``AnalyticSpeckleField``.
-
-    Raises:
-        ValueError: If the covariance does not match the modes, is asymmetric,
-            or has a materially negative eigenvalue, or if ``psd`` has
-            non-positive total.
-    """
-    covariance = _check_covariance(covariance_nm2)
-    _check_covariance_modes(covariance, response.G.shape[-3], "covariance_nm2")
-
-    power = _line_powers(frequencies_hz, psd)
-    frequencies = _stored_frequencies(frequencies_hz)
-    total = float(power.sum())
-    n_eff = total**2 / float((power**2).sum())
-    if n_eff < _NEFF_WARN:
-        warnings.warn(
-            f"correlated_drift_field: effective frequency count N_eff={n_eff:.1f} "
-            "is low, so a single frozen realization's modal covariance scatters by "
-            "~1/sqrt(N_eff) around covariance_nm2 and the finite cosine sum revives "
-            "on ~1/df. Use more frequencies, or TabulatedSpeckleField for red / "
-            "long-baseline drift.",
-            stacklevel=2,
-        )
-
-    weights = jnp.asarray(2.0 * power / total)
-    amplitudes, phases = _draw_correlated_spectrum(covariance, key, weights)
-    return AnalyticSpeckleField(
-        response=response,
-        amplitudes=amplitudes,
-        frequencies_hz=frequencies,
-        phases=phases,
-        epoch=epoch,
-        epoch_d=epoch_d,
-    )
-
-
-class TabulatedSpeckleField(LinearSpeckleField):
-    """Replay modal trajectories through a monochromatic focal response.
-
-    The caller's focal response defines the wavelength law.
-    The inherited law includes interference with e_nom; a zero nominal
-    response produces a pure halo. ``coefficients(*, elapsed_s)``
-    interpolates ``eps_table`` at ``elapsed_s`` on ``times_s`` (seconds since
-    the clock origin), holding the endpoints outside the table.
-    """
-
-    _clock: _TableClock
-    eps_table: Array
-
-    def __init__(self, response, times_s, eps_table, *, epoch, epoch_d=0.0):
-        """Build a replay field on a clock local to the first table knot.
-
-        Args:
-            response: Monochromatic focal amplitudes and normalization.
-            times_s: Ascending knot times in seconds since the clock origin.
-            eps_table: Per-mode coefficients at each knot.
-            epoch: Day zero of the field's clock, an ``Epoch``.
-            epoch_d: Days from ``epoch`` corresponding to zero elapsed seconds.
-        """
-        self.response = response
-        self.epoch = epoch
-        self.epoch_d = epoch_d
-        self.eps_table = as_float_leaf(eps_table)
-        self._clock = _TableClock(times_s, self.eps_table)
-
-    def __check_init__(self):
-        """Require one coefficient row per knot and one column per mode.
-
-        Raises:
-            ValueError: If the coefficient axes do not match the knots and modes.
-        """
-        if self.eps_table.ndim != 2:
-            raise ValueError("eps_table must be 2D (t, m)")
-        n_times, n_modes = self.eps_table.shape
-        if self._clock.offsets_s.shape != (n_times,):
-            raise ValueError("times_s must match eps_table's nonempty time axis")
-        if self.response.G.shape[0] != n_modes:
-            raise ValueError(
-                f"G has {self.response.G.shape[0]} modes but eps_table has {n_modes}"
-            )
-
-    @property
-    def times_s(self) -> Array:
-        """Return knot times in seconds since the clock origin.
-
-        Returns:
-            Absolute knot coordinates at the stored working precision.
-        """
-        return self._clock.times_s
-
-    def coefficients(self, *, elapsed_s):
-        """Interpolate the table and hold the endpoints outside its span.
-
-        Args:
-            elapsed_s: Seconds since the clock origin.
-
-        Returns:
-            An array of shape ``time_shape + (n_modes,)``.
-        """
-        t = self._clock.offset(elapsed_s)
-        return jax.vmap(
-            lambda column: interp_linear(t, self._clock.offsets_s, column),
-            in_axes=1,
-            out_axes=-1,
-        )(self.eps_table)
 
 
 def ou_covariance(covariance_nm2, timescales_s):
@@ -627,8 +333,8 @@ def ou_trajectory(covariance_nm2, timescales_s, *, key, times_s):
     time-discretization error at any step size, uniform or not, and the first
     sample is drawn from the stationary distribution, so there is no burn-in.
 
-    This is the trajectory to reach for whenever long lags matter. The
-    cosine-sum builder (:func:`correlated_drift_field`) synthesizes a finite
+    This is the trajectory to reach for whenever long lags matter. A finite
+    sum of cosines, as ``SpeckleProcess.draw`` of physicaloptix has, is a
     line spectrum, which is almost-periodic: past a few decorrelation times its
     kernel stops decaying and wanders, so decorrelation-limited quantities
     (post-processing floors at long lags, multi-epoch scheduling gains) inherit
@@ -665,7 +371,7 @@ def ou_trajectory(covariance_nm2, timescales_s, *, key, times_s):
 
     Returns:
         The mode-coefficient trajectory in nm, shape ``(t, m)``, ready to pass
-        to :class:`TabulatedSpeckleField` alongside ``times_s``.
+        to a ``WavefrontHistory`` alongside ``times_s``.
 
     Raises:
         ValueError: If the covariance, the timescales, or the time grid fail
@@ -815,10 +521,8 @@ def compose_trajectories(*eps_tables):
     """Sum trajectories sampled on a shared time grid into one table.
 
     Drift is a sum of regimes -- a fast stationary component, a slow creep, a
-    random walk between corrections -- and a speckle field replays ONE
-    coefficient table. Adding the tables is exact: the mode coefficients enter
-    the field linearly, so the composed table realizes the composed process
-    with no field-level composition machinery.
+    random walk between corrections -- and a history plays ONE table of the
+    modes. Adding the tables is exact, because the modes themselves add.
 
     Args:
         *eps_tables: Trajectories of identical shape ``(t, m)``, all sampled
