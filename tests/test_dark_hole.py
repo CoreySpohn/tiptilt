@@ -11,7 +11,7 @@ from chargedup import IntegratingDetector as Hardware
 from chargedup.integration import IntegratingDetector
 from coronagraphoto.exposure import Exposure, Frame, prepare
 from coronagraphoto.night import star_field, take
-from coronagraphoto.observation import collect
+from coronagraphoto.observation import COMPONENTS, collect
 from coronagraphoto.observatory import Instrument, Observatory, Telescope
 from coronagraphoto.visit import Shared, law, settled
 from hwoutils.conversions import lambda_d_to_arcsec
@@ -309,7 +309,7 @@ def test_a_sensed_field_errs_by_its_scatter():
     def frames(ready, believed):
         def charge(command):
             light = collect(ready, Wavefront(DM, command)).charge
-            return light.weigh("component", jnp.ones(5)).data
+            return light.weigh("component", jnp.ones(len(COMPONENTS))).data
 
         still, clean = jnp.zeros(len(DM)), star_field(believed, DM)
         # Two wavelengths and four places in a pixel have nearly one field.
