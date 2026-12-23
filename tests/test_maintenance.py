@@ -167,7 +167,7 @@ class TestMaintainDarkHole:
         table = _ramp_drift(n_steps, 4)
         drift = _drift_fn(table, dt_s)
         dm_basis = path.stages[1].op.basis
-        probes = probe_set(dm_basis, amplitude_nm=2.0, n_probes=3)
+        probes = probe_set(dm_basis, amplitude_nm=2.0, light=field.data, n_probes=3)
         common = dict(
             drift=drift,
             drift_stage=0,

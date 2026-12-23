@@ -19,7 +19,7 @@ from jaxtyping import Array
 from physicaloptix import ModeBasis
 
 
-def probe_set(basis, *, amplitude_nm, n_probes=3, seed=0):
+def probe_set(basis, *, amplitude_nm, light, n_probes=3, seed=0):
     """Deformable-mirror probe commands for pairwise field estimation.
 
     Each probe is a fixed pseudo-random combination of the deformable mirror's
@@ -37,6 +37,10 @@ def probe_set(basis, *, amplitude_nm, n_probes=3, seed=0):
         amplitude_nm: Per-probe RMS wavefront amplitude in nanometers. Small
             enough to stay in the linear regime (a few nanometers) yet bright
             enough for signal to noise.
+        light: Amplitude on the pupil, shape ``(y, x)``, such as the data of the model
+            field. The RMS weights each cell by its modulus, and a cell without light
+            does not count. None counts every cell of the grid alike, for a caller who
+            has no pupil.
         n_probes: Number of probes (each applied as a positive and a negative
             pair).
         seed: Base PRNG seed, so a probe set is deterministic.
@@ -56,11 +60,12 @@ def probe_set(basis, *, amplitude_nm, n_probes=3, seed=0):
         )
     modes = basis.B
     n_modes = basis.n_modes
+    weight = jnp.ones(basis.grid_shape) if light is None else jnp.abs(light)
     probes = []
     for key in jax.random.split(jax.random.PRNGKey(seed), n_probes):
         coeffs = jax.random.normal(key, (n_modes,))
-        opd = jnp.tensordot(coeffs, modes, axes=1)
-        rms = jnp.sqrt(jnp.mean(opd**2))
+        opd = jnp.where(weight > 0, jnp.tensordot(coeffs, modes, axes=1), 0)
+        rms = jnp.sqrt(jnp.average(opd**2, weights=weight))
         probes.append(coeffs * (amplitude_nm / rms))
     return probes
 

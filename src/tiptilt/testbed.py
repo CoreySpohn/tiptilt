@@ -559,7 +559,7 @@ def dig_from_cold(npix=16, n_steps=15, stroke_cap_nm=None, actuator_dm=False):
             n_steps=n_steps,
             gain=0.6,
             regularization=1e-8,
-            probes=probe_set(dm, amplitude_nm=2.0, n_probes=3),
+            probes=probe_set(dm, amplitude_nm=2.0, light=aperture, n_probes=3),
             target_contrast=0.05 * initial,
         ),
     )
@@ -622,7 +622,7 @@ def one_dm_vs_two_dm(npix=16, n_steps=25):
         n_steps=n_steps,
         gain=0.5,
         regularization=1e-7,
-        probes=probe_set(dm, amplitude_nm=2.0, n_probes=3),
+        probes=probe_set(dm, amplitude_nm=2.0, light=aperture, n_probes=3),
         target_contrast=1e-8,
     )
     return {
@@ -995,7 +995,10 @@ def hardware_dm(npix=16, n_steps=12, dac_step_nm=None, n_dead=0, stuck_nm=None):
             gain=0.6,
             regularization=1e-8,
             probes=probe_set(
-                device.basis.influence_basis(grid), amplitude_nm=2.0, n_probes=3
+                device.basis.influence_basis(grid),
+                amplitude_nm=2.0,
+                light=aperture,
+                n_probes=3,
             ),
             target_contrast=0.05 * initial,
         ),

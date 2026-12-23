@@ -542,7 +542,7 @@ class TestEstimatedLoop:
     @pytest.mark.slow
     def test_pairwise_loop_digs_with_an_honest_model(self):
         path, dm, input_field, model_field, mask = _estimated_setup()
-        probes = probe_set(dm, amplitude_nm=2.0, n_probes=4)
+        probes = probe_set(dm, amplitude_nm=2.0, light=model_field.data, n_probes=4)
         _, history = _dig(
             path,
             input_field,
@@ -562,7 +562,7 @@ class TestEstimatedLoop:
     @pytest.mark.slow
     def test_kalman_loop_digs_with_one_probe_per_step(self):
         path, dm, input_field, model_field, mask = _estimated_setup()
-        probes = probe_set(dm, amplitude_nm=2.0, n_probes=2)
+        probes = probe_set(dm, amplitude_nm=2.0, light=model_field.data, n_probes=2)
         _, history = _dig(
             path,
             input_field,
@@ -580,7 +580,7 @@ class TestEstimatedLoop:
     @pytest.mark.slow
     def test_oracle_still_digs_deeper_than_estimated(self):
         path, dm, input_field, model_field, mask = _estimated_setup()
-        probes = probe_set(dm, amplitude_nm=2.0, n_probes=4)
+        probes = probe_set(dm, amplitude_nm=2.0, light=model_field.data, n_probes=4)
         _, oracle = _dig(
             path,
             input_field,
@@ -655,7 +655,9 @@ class TestEstimatedTwoDeformableMirrors:
         control digs the two-sided hole decisively below the estimated single-DM
         floor."""
         path, dm_basis, field, model_field, mask = _relay_estimated_setup()
-        probes = probe_set(dm_basis, amplitude_nm=2.0, n_probes=4)
+        probes = probe_set(
+            dm_basis, amplitude_nm=2.0, light=model_field.data, n_probes=4
+        )
         _, hist_two = _dig(
             path,
             field,
@@ -698,7 +700,9 @@ class TestEstimatedTwoDeformableMirrors:
         spectrum = Quadrature.build((Band(WL * 0.925, WL * 1.075),), order=3)
         field = broadcast_to_spectrum(mono, spectrum)
         model = broadcast_to_spectrum(model_mono, spectrum)
-        probes = probe_set(dm_basis, amplitude_nm=2.0, n_probes=4)
+        probes = probe_set(
+            dm_basis, amplitude_nm=2.0, light=model_mono.data, n_probes=4
+        )
         _, hist_two = _dig(
             path,
             field,
@@ -738,7 +742,9 @@ class TestEstimatedTwoDeformableMirrors:
         spectrum = Quadrature.build((Band(WL * 0.925, WL * 1.075),), order=3)
         field = broadcast_to_spectrum(mono, spectrum)
         model = broadcast_to_spectrum(model_mono, spectrum)
-        probes = probe_set(dm_basis, amplitude_nm=2.0, n_probes=3)
+        probes = probe_set(
+            dm_basis, amplitude_nm=2.0, light=model_mono.data, n_probes=3
+        )
         _, history = _dig(
             path,
             field,

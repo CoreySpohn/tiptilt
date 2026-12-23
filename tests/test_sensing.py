@@ -8,6 +8,7 @@ from optixstuff.grids import Frame, PixelGrid
 from physicaloptix import (
     Field,
     Fraunhofer,
+    ModeBasis,
     OpticalPath,
     PhaseScreen,
     PlaneKind,
@@ -48,6 +49,23 @@ def _simple_dm_path(npix=32, nfoc=64, pscale=0.25, wl=500.0):
 def _linear_diff_images(e_true, probe_fields):
     """Noiseless pairwise difference dI_j = 4 Re{conj(E) p_j} per pixel."""
     return 4.0 * jnp.real(jnp.conj(e_true)[None, :] * probe_fields)
+
+
+def test_probes_have_their_size_under_the_light():
+    """Fails if a cell without light counts toward the size of a probe.
+
+    Two maps of 1 and 3 nm under the light, and of 1e200 nm in the dark, whose square
+    overflows. Without a pupil every cell counts alike.
+    """
+    light = jnp.array([[1.0, 1.0], [1.0, 0.0]])
+    near = jnp.array([[[1.0, -1.0], [1.0, 0.0]], [[3.0, 3.0], [-3.0, 0.0]]])
+    basis = ModeBasis(jnp.where(light > 0, near, 1e200), jnp.zeros(2))
+    probes = jnp.stack(probe_set(basis, amplitude_nm=2.0, light=light))
+    maps = np.tensordot(probes, near, axes=1)
+    np.testing.assert_allclose(np.mean(maps**2, axis=(1, 2)), 3 / 4 * 4.0, rtol=1e-12)
+    even = ModeBasis(jnp.ones((1, 2, 2)), jnp.zeros(1))
+    (probe,) = probe_set(even, amplitude_nm=2.0, light=None, n_probes=1)
+    np.testing.assert_allclose(jnp.abs(probe), [2.0], rtol=1e-12)
 
 
 class TestPairwiseEstimate:
@@ -195,7 +213,9 @@ class TestEstimateFieldThroughPath:
         # An exact model (the true field) isolates the estimator + linearization.
         path, dm_basis, input_field, _, mask, focal_data = self._setup()
         e_true = focal_data[mask]
-        probes = probe_set(dm_basis, amplitude_nm=2.0, n_probes=4)
+        probes = probe_set(
+            dm_basis, amplitude_nm=2.0, light=input_field.data, n_probes=4
+        )
         plant = Plant.build(path, input_field, 0)
         model = _model(path, mask, input_field)
         e_hat = estimate_field_pairwise(plant, model, jnp.zeros(model.n_total), probes)
@@ -208,7 +228,9 @@ class TestEstimateFieldThroughPath:
         # aberration level (~0.09 rad here). Good enough to close the loop.
         path, dm_basis, input_field, model_field, mask, focal_data = self._setup()
         e_true = focal_data[mask]
-        probes = probe_set(dm_basis, amplitude_nm=2.0, n_probes=4)
+        probes = probe_set(
+            dm_basis, amplitude_nm=2.0, light=input_field.data, n_probes=4
+        )
         plant = Plant.build(path, input_field, 0)
         model = _model(path, mask, model_field)
         e_hat = estimate_field_pairwise(plant, model, jnp.zeros(model.n_total), probes)
@@ -224,7 +246,9 @@ class TestEstimateFieldThroughPath:
         e_true = focal_data[mask]
         scale = float(jnp.max(jnp.abs(e_true)))
         peak = float(jnp.max(jnp.abs(focal_data) ** 2))
-        probes = probe_set(dm_basis, amplitude_nm=3.0, n_probes=6)
+        probes = probe_set(
+            dm_basis, amplitude_nm=3.0, light=input_field.data, n_probes=6
+        )
         model = _model(path, mask, input_field)
 
         def mean_error(flux):
