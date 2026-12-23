@@ -105,6 +105,7 @@ def _sky(planet):
         W_rad=0.0,
         w_rad=0.0,
         M0_rad=0.0,
+        dust_free=True,
     )
 
 
