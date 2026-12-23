@@ -25,16 +25,15 @@ engine (`physicaloptix`) deliberately leaves out:
    `optixstuff.AbstractSpeckleField` contract, built on the `(E_nom, G)`
    linearization `physicaloptix` provides, so the image and yield layers consume
    it unchanged.
-2. **Wavefront control.** Wavefront-sensor estimators, a reconstructor over the
-   same `(E_nom, G)` product (electric-field conjugation in space, a modal loop
-   on the ground), and a differentiable control loop that commands the
-   deformable mirror. Sensing, controller design and closed-loop execution
-   require float64. Enable JAX x64 before building the optical model. Passing
+2. **Wavefront control.** Focal-plane and low-order sensing, control laws over a
+   dark-zone linearization, deformable-mirror models, and a loop that holds a
+   dark hole on science frames. Sensing, controller design and closed-loop
+   execution require float64. Enable JAX x64 before building the optical model. Passing
    a float32 control model raises `hwoutils.precision.PrecisionError` with
    instructions for converting it.
 
-Space wavefront control is the priority; atmospheric turbulence shares the loop,
-the mode basis, and the residual interface.
+Space wavefront control is the priority; atmospheric turbulence shares the mode
+basis and the residual interface.
 
 ## What is here
 
@@ -57,17 +56,15 @@ the mode basis, and the residual interface.
   E-field directory (nominal field and sensitivity matrix on the dark-zone
   pixel list), and `HwoSimSpeckleField` evaluates it as a speckle field with a
   sinusoid or tabulated drift.
-- **Sensing** (`sensing`): pairwise probe estimation, Zernike wavefront
-  sensor reconstruction, and Kalman field estimators behind
-  a common `AbstractEstimator` seam.
+- **Sensing** (`sensing`): pairwise probes and the per-pixel field solve, a
+  per-pixel Kalman field filter, and Zernike wavefront sensor reconstruction.
 - **Pointing** (`lowfs`): `lowfs_calibrate` builds the response matrix of a
   defocused low-order sensor on a forked pickoff arm.
 - **Control** (`control`): electric-field conjugation, stroke minimization,
-  and a predictive law behind a common `AbstractController` seam, with
-  `close_dark_hole` as the driver.
-- **Operations** (`maintenance`, `multichannel`): dark-hole maintenance
-  under injected drift with honest model/truth separation, and the cross-channel
-  feed-forward law of a shared deformable mirror.
+  and a predictive law behind a common `AbstractController` seam. The loop that
+  applies a law is yours.
+- **Channels** (`multichannel`): the cross-channel feed-forward law of a shared
+  deformable mirror.
 - **Hardware** (`dm`): a programmable actuator-grid deformable mirror
   (Gaussian influence functions, per-actuator stroke limits) whose command
   vector is actuator-space, the language published control algorithms speak.
@@ -168,26 +165,11 @@ elsewhere, so it is not run here.
 import coronagraphoto as cp
 from hwoutils.epoch import Epoch
 
-from tiptilt import Plant
-from tiptilt.control import DarkZoneModel, EFCController
-from tiptilt.maintenance import maintained_residual_field
-from tiptilt.sensing import OracleEstimator
+from tiptilt import TabulatedSpeckleField
 
+# response: an optixstuff.FocalResponse of the optic; eps_table_nm: (T, M)
 epoch = Epoch(2451545.0)
-model = DarkZoneModel.build(
-    path, 1, mask, jacobian_field=field, operating_point=command0
-)
-plant = Plant.build(path, field, 1, drift=drift, drift_stage=0)
-residual, history = maintained_residual_field(
-    plant,
-    model,
-    EFCController.build(model, gain=0.7, regularization=1e-9),
-    OracleEstimator(),
-    command0=command0,
-    epoch=epoch,
-    n_steps=6,
-    dt_s=1.0,
-)
+residual = TabulatedSpeckleField(response, times_s, eps_table_nm, epoch=epoch)
 observatory = eqx.tree_at(
     lambda o: o.instruments[0].speckle,
     observatory,

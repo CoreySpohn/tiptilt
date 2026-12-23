@@ -39,10 +39,8 @@ from priorities import Gaussian, Process
 from skyscapes.physical_model import GridPhysicalModel
 from skyscapes.scene import FlatStar, Planet, Scene
 
-from tiptilt import Plant
-from tiptilt.control import DarkZoneModel, EFCController, close_dark_hole
 from tiptilt.dark_hole import DarkHoleLoop, conjugate, sense_field
-from tiptilt.sensing import PairwiseEstimator, pairwise_estimate
+from tiptilt.sensing import pairwise_estimate
 
 pytestmark = pytest.mark.float64_only(reason="starlight at 1e-10 of the star")
 
@@ -363,54 +361,81 @@ def test_the_command_is_the_dense_solution():
         conjugate(star, star.field, ("e", "z"), 0.7)
 
 
-@pytest.mark.medium(reason="the old loop, and the camera for each of its frames")
-def test_digging_gives_what_the_plant_gives():
-    """Fails if a loop on frames of the camera digs another hole than the old one.
+def _dense_pairwise_dig(truth, model, probes, ridge, steps):
+    """Return the command of pairwise probing and field conjugation, written out.
+
+    The difference of the frames of a probe and its opposite is
+    ``4 Re(conj(field) p)``, with ``p`` half of the difference of the model's two
+    fields. Two or more probes give the field of each pixel by least squares. The
+    command then solves ``(Re(G^H G) + ridge) c = -Re(G^H field)``, with ``G`` the
+    model's derivative about a flat mirror.
+    """
+    flat = jnp.zeros(len(DM))
+    g = np.asarray(jax.jacfwd(model)(flat)).reshape(-1, len(DM))
+    price = ridge * np.eye(len(DM))
+    command = np.zeros(len(DM))
+    for _ in range(steps):
+        p = np.stack([model(command + s) - model(command - s) for s in probes]) / 2
+        light = [np.abs(truth(command + s)) ** 2 for s in probes]
+        other = [np.abs(truth(command - s)) ** 2 for s in probes]
+        diff = np.stack(light) - np.stack(other)
+        p, diff = p.reshape(len(probes), -1), diff.reshape(len(probes), -1)
+        rows = 4 * np.stack([p.real, p.imag], axis=-1)
+        re, im = np.array(
+            [np.linalg.lstsq(rows[:, k], diff[:, k])[0] for k in range(p.shape[1])]
+        ).T
+        command = command - np.linalg.solve(
+            (g.conj().T @ g).real + price, (g.conj().T @ (re + 1j * im)).real
+        )
+    return command
+
+
+@pytest.mark.medium(reason="the camera for each of its frames")
+def test_digging_gives_what_a_dense_loop_gives():
+    """Fails if a loop on frames digs another hole than the dense one written here.
 
     A star alone, no noise, four pairs of probes, a flaw of 0.3 nm that neither loop
-    knows, three steps. On the frames of the plant the commands agree to rounding of
-    the free light. The camera integrates over pixels of 0.2 lambda/D where the plant
-    samples them, which is a percent of the light.
+    knows, three steps. On frames that are the squared field at points of the focal
+    plane the commands agree to what the square of a probe leaves. The camera
+    integrates over pixels of 0.2 lambda/D, which is a percent of the light.
     """
     nm = 550.0
     optic, clean = _optic(0.3), _optic(0.0)
     focal = PixelGrid.focal(40, 0.2, Lod(nm, D, "circumscribed"))
     window = np.s_[10:30, 34:40]
-    mask = np.zeros((40, 40), bool)
-    mask[window] = True
 
-    def path_of(optic):
-        stages = optic.path.at_wavelength(nm).stages
+    def field_at_points(optic):
+        """The field at the points of the window as a function of the command."""
         mirror = Stage("dm", PhaseScreen(MIRROR, PUPIL, wavelength_nm=nm))
         science = Stage("science", Fraunhofer(PUPIL, focal))
-        return OpticalPath((mirror, *stages, science))
-
-    def light_of(optic):
+        stages = optic.path.at_wavelength(nm).stages
+        path = OpticalPath((mirror, *stages, science))
         phase = 2j * jnp.pi * optic.modes.opd() / nm
-        return eqx.tree_at(
+        light = eqx.tree_at(
             lambda f: f.data, optic.entrance, optic.entrance.data * jnp.exp(phase)
         )
 
-    plant = Plant.build(path_of(optic), light_of(optic), 0)
-    model = DarkZoneModel.build(path_of(clean), 0, mask, jacobian_field=light_of(clean))
+        @jax.jit
+        def field(command):
+            screen = path.stages[0].op.with_command(command)
+            moved = eqx.tree_at(lambda p: p.stages[0].op, path, screen)
+            return moved.propagate(light)[0].data[window]
+
+        return field
+
+    truth, model = field_at_points(optic), field_at_points(clean)
+    flat = jnp.zeros(len(DM))
     u = np.random.default_rng(0).normal(size=(4, len(DM))) * 0.02
+    g = jax.jacfwd(model)(flat).reshape(-1, len(DM))
     # The ridge is a part of the largest curvature.
-    ridge = 1e-3 * float(
-        jnp.linalg.eigvalsh(jnp.real(model.g_dz.conj().T @ model.g_dz))[-1]
-    )
-    command, history = close_dark_hole(
-        plant,
-        model,
-        EFCController.build(model, gain=1.0, regularization=ridge),
-        PairwiseEstimator(tuple(map(jnp.asarray, u))),
-        n_steps=3,
-    )
+    ridge = 1e-3 * float(jnp.linalg.eigvalsh((g.conj().T @ g).real)[-1])
+    command = _dense_pairwise_dig(truth, model, u, ridge, 3)
 
     @eqx.filter_jit
     def dig(command, frame_of, field_of, ridge):
-        star = StarField.linearize(field_of, DM, jnp.zeros(len(DM)))  # as the old one
+        star = StarField.linearize(field_of, DM, jnp.zeros(len(DM)))
         steps = jnp.concatenate([u, -u])
-        # The old probes are half of a difference, and so are free of the square.
+        # Half of a difference is free of the square.
         probes = [(field_of(command + s) - field_of(command - s))[0] / 2 for s in steps]
         data = jnp.stack([frame_of(command + s) for s in steps])
         ones = jnp.ones(data.shape)
@@ -418,18 +443,18 @@ def test_digging_gives_what_the_plant_gives():
         found, _ = sense_field(star, *parts, frame_s=1.0, sensed_on=())
         return command + conjugate(star, found.field, DM, ridge, rtol=1e-12)
 
-    scale = 1e12  # the plant's light has no unit
+    scale = 1e12  # the light of the optic has no unit
 
-    def plant_frame(c):
-        return scale * plant.intensity(c)[window]
+    def point_frame(c):
+        return scale * jnp.abs(truth(c)) ** 2
 
-    def plant_field(c):
-        return jnp.sqrt(scale) * model.focal(c)[window][None]
+    def point_field(c):
+        return jnp.sqrt(scale) * model(c)[None]
 
-    mine = jnp.zeros(len(DM))
+    mine = flat
     for _ in range(3):
-        mine = dig(mine, plant_frame, plant_field, scale * ridge)
-    np.testing.assert_allclose(mine, command, atol=1e-5 * jnp.abs(command).max())
+        mine = dig(mine, point_frame, point_field, scale * ridge)
+    np.testing.assert_allclose(mine, command, atol=1e-5 * np.abs(command).max())
 
     pixel_lod = 0.2 * nm / BAND.low_nm
     options = dict(pixel_lod=pixel_lod, first=(10, 34), shape=(20, 6))
@@ -443,19 +468,18 @@ def test_digging_gives_what_the_plant_gives():
     def field_of(nm):
         return jnp.tensordot(turn, copies(nm), 1)[None]
 
-    unit = jnp.sum(jnp.abs(field_of(mine)) ** 2)
-    unit = unit / jnp.sum(jnp.abs(model.focal(mine)[window]) ** 2)
+    unit = jnp.sum(jnp.abs(field_of(mine)) ** 2) / jnp.sum(jnp.abs(model(mine)) ** 2)
 
     def camera_frame(c):
         return collect(ready, Wavefront(DM, c)).charge.data.sum(axis=0) / FRAME_S
 
-    seen = jnp.zeros(len(DM))
+    seen = flat
     for _ in range(3):
         seen = dig(seen, camera_frame, field_of, unit * ridge)
-    np.testing.assert_allclose(seen, command, atol=0.02 * jnp.abs(command).max())
-    left = [model.contrast(plant.field(c)) for c in (command, seen)]
-    assert left[0] < 1e-2 * history[0]
-    np.testing.assert_allclose(left[1], left[0], rtol=0.1)
+    np.testing.assert_allclose(seen, command, atol=0.02 * np.abs(command).max())
+    left = [jnp.mean(jnp.abs(truth(c)) ** 2) for c in (flat, command, seen)]
+    assert left[1] < 1e-2 * left[0]
+    np.testing.assert_allclose(left[2], left[1], rtol=0.1)
 
 
 def floor_by_hand(still, slope, added, sigma, tau_s, frame_s, gap_s, other_e):

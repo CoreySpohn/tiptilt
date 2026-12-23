@@ -1,4 +1,4 @@
-"""Tests for the estimator/controller seams (DarkZoneModel and the laws)."""
+"""Tests for the controller seam (DarkZoneModel and the laws)."""
 
 import ineedvalidation as vv
 import jax
@@ -17,8 +17,8 @@ from physicaloptix import (
     PlaneKind,
     Stage,
 )
+from scenes import dig
 
-from tiptilt import Plant
 from tiptilt.control import (
     DarkZoneModel,
     EFCController,
@@ -28,7 +28,6 @@ from tiptilt.control import (
 )
 from tiptilt.hwo_sim import HwoSimSpeckleField
 from tiptilt.multichannel import FeedForwardController
-from tiptilt.sensing import KalmanEstimator, OracleEstimator
 from tiptilt.speckle import TabulatedSpeckleField
 
 EPOCH = Epoch()
@@ -67,18 +66,6 @@ def _setup(npix=16):
     return path, field, jnp.asarray(mask)
 
 
-def _run(plant, model, sensor, controller, n_steps):
-    """A minimal seam-driven loop, mirroring the close_dark_hole driver."""
-    command = jnp.zeros(model.n_total)
-    history = []
-    for _ in range(n_steps):
-        history.append(model.contrast(plant.field(command)))
-        sensor, e_hat = sensor.estimate(model, command, plant)
-        controller, delta = controller.command_delta(e_hat)
-        command = command + delta
-    return command, jnp.stack(history), sensor, controller
-
-
 @pytest.mark.float64_only(reason="wavefront control")
 class TestEFCController:
     def test_command_delta_matches_the_manual_formula(self):
@@ -101,9 +88,7 @@ class TestEFCController:
         path, field, mask = _setup()
         model = DarkZoneModel.build(path, 0, mask, jacobian_field=field)
         controller = EFCController.build(model, gain=0.5, regularization=1e-6)
-        sensor = OracleEstimator()
-        plant = Plant.build(path, field, 0)
-        _, history, _, _ = _run(plant, model, sensor, controller, 20)
+        _, history = dig(model, controller, field, 20)
         assert float(history[-1]) < 1e-3 * float(history[0])
 
 
@@ -177,14 +162,12 @@ class TestStrokeMinController:
     def test_meets_target_with_less_stroke_than_efc(self):
         path, field, mask = _setup()
         model = DarkZoneModel.build(path, 0, mask, jacobian_field=field)
-        sensor = OracleEstimator()
-        plant = Plant.build(path, field, 0)
         initial = float(model.contrast(model.focal_of(jnp.zeros(model.n_total), field)))
         target = 0.05 * initial
         efc = EFCController.build(model, gain=1.0, regularization=1e-9)
         stroke = StrokeMinController.build(model, target_contrast=target)
-        cmd_efc, hist_efc, _, _ = _run(plant, model, sensor, efc, 8)
-        cmd_stroke, hist_stroke, _, _ = _run(plant, model, sensor, stroke, 8)
+        cmd_efc, hist_efc = dig(model, efc, field, 8)
+        cmd_stroke, hist_stroke = dig(model, stroke, field, 8)
         assert float(hist_stroke[-1]) < 1.5 * target  # reaches the target
         # The dual objective: less command for a bounded contrast.
         assert float(jnp.linalg.norm(cmd_stroke)) < float(jnp.linalg.norm(cmd_efc))
@@ -196,14 +179,12 @@ class TestPredictiveController:
     def test_alpha_zero_matches_efc(self):
         path, field, mask = _setup()
         model = DarkZoneModel.build(path, 0, mask, jacobian_field=field)
-        sensor = OracleEstimator()
-        plant = Plant.build(path, field, 0)
         efc = EFCController.build(model, gain=0.5, regularization=1e-6)
         pred = PredictiveController.build(
             model, gain=0.5, regularization=1e-6, alpha=0.0
         )
-        _, hist_efc, _, _ = _run(plant, model, sensor, efc, 6)
-        _, hist_pred, _, _ = _run(plant, model, sensor, pred, 6)
+        _, hist_efc = dig(model, efc, field, 6)
+        _, hist_pred = dig(model, pred, field, 6)
         np.testing.assert_allclose(
             np.asarray(hist_pred), np.asarray(hist_efc), rtol=1e-12
         )
@@ -223,27 +204,6 @@ class TestPredictiveController:
         np.testing.assert_allclose(
             np.asarray(pred2.prev_estimate), np.asarray(estimate.reshape(-1))
         )
-
-
-@pytest.mark.float64_only(reason="wavefront sensing for control")
-class TestKalmanEstimatorState:
-    def test_state_advances_per_call(self):
-        path, field, mask = _setup()
-        model = DarkZoneModel.build(path, 0, mask, jacobian_field=field)
-        probes = [
-            0.5 * jnp.ones(model.n_total).at[0].set(1.0),
-            0.5 * jnp.ones(model.n_total).at[1].set(1.0),
-        ]
-        sensor = KalmanEstimator.build(model, probes=probes)
-        plant = Plant.build(path, field, 0)
-        command = jnp.zeros(model.n_total)
-        sensor2, _ = sensor.estimate(model, command, plant)
-        assert int(sensor2.step_index) == 1
-        np.testing.assert_allclose(
-            np.asarray(sensor2.last_command), np.asarray(command)
-        )
-        sensor3, _ = sensor2.estimate(model, command + 0.01, plant)
-        assert int(sensor3.step_index) == 2
 
 
 @pytest.mark.float64_only(reason="wavefront-control command Jacobian")
@@ -342,10 +302,6 @@ _LEAF_CASES = {
         ),
         ["alpha"],
     ),
-    "kalman": (
-        lambda cast: KalmanEstimator(None, (), 0, jnp.zeros(2)),
-        ["step_index"],
-    ),
     "hwo_sim": (
         _hwo_sim_field,
         [
@@ -369,10 +325,8 @@ def test_converted_fields_are_strong_leaves(case, precision):
     build, names = _LEAF_CASES[case]
     source = np.float32 if precision == np.float64 else np.float64
     module = build(lambda value: np.asarray(value, dtype=source))
-    integer = np.int64 if precision == np.float64 else np.int32
     for name in names:
         leaf = getattr(module, name)
-        expected = integer if name == "step_index" else precision
         assert isinstance(leaf, jax.Array), name
-        assert leaf.dtype == expected, name
+        assert leaf.dtype == precision, name
         assert not leaf.weak_type, name

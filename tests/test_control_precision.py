@@ -6,14 +6,12 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from hwoutils.epoch import Epoch
 from hwoutils.leaves import canonical
 from hwoutils.precision import PrecisionError
 from physicaloptix.multichannel import ChannelLinearization, MultiChannelLinearization
 from scenes import wfs_plus_science
 
 import tiptilt as tt
-from tiptilt.sensing import probe_measurement
 
 
 @pytest.fixture
@@ -59,14 +57,6 @@ def model(scenario):
         unit,
         response,
         jnp.zeros_like(response[0].real),
-    )
-
-
-@pytest.fixture(scope="module")
-def plant(model, scenario):
-    """A float32 plant on the trunk path, built field by field (``build`` refuses)."""
-    return tt.Plant(
-        model.path, scenario.params["input_field"], (1,), (), None, None, None
     )
 
 
@@ -160,27 +150,28 @@ def test_multichannel_design_requires_float64(refuses, model, scenario):
     refuses(tt.shared_dm_command, multi, "wfs", field_vector, regularization=0.1)
 
 
-def test_sensing_requires_float64(refuses, model, plant):
+def test_sensing_requires_float64(refuses, model):
     """Fails if a probe design or field reconstruction accepts float32 data.
 
     Args:
         refuses: Checks the precision error and the remedy for this lane.
         model: Single-pixel dark-zone model with a complex64 Jacobian.
     """
-    command = model.operating_point
-    probes = (command, command)
     basis = model.path.stages[1].op.basis
     narrow = canonical(basis, precision="float32")
     refuses(tt.probe_set, narrow, amplitude_nm=1.0, light=None)
-    refuses(probe_measurement, plant, model, command, command)
-    refuses(tt.estimate_field_pairwise, plant, model, command, probes)
     probe_fields = jnp.ones((2, 1), dtype=jnp.complex64)
     refuses(tt.pairwise_estimate, probe_fields, probe_fields.real)
     refuses(
         tt.zwfs_reconstruct, probe_fields.real, probe_fields.real, probe_fields.real
     )
-    refuses(tt.OracleEstimator().estimate, model, command, plant)
-    refuses(tt.PairwiseEstimator(probes).estimate, model, command, plant)
+
+
+def test_lowfs_calibration_requires_float64(refuses, scenario):
+    """Fails if the low-order calibration reaches its simulation in float32."""
+    p = scenario.params
+    args = p["system"], p["input_field"]
+    refuses(tt.lowfs_calibrate, *args, arm="wfs", stage="shared_dm")
 
 
 @pytest.mark.float64_only(reason="host inputs to wavefront reconstruction")
@@ -207,14 +198,11 @@ def test_host_storage_width_preserves_the_float64_solve():
     assert np.all(np.isfinite(reference))
 
 
-def test_kalman_requires_float64(refuses, model, plant, scenario):
-    """Fails if the recursive estimator creates or updates a float32 covariance.
+def test_kalman_requires_float64(refuses):
+    """Fails if the recursive filter creates or updates a float32 covariance.
 
     Args:
-        refuses: Checks the precision error and the remedy for this lane.
-        model: Single-pixel dark-zone model with a complex64 Jacobian.
-        scenario: Forked optical system with a float32 entrance field.
-    """
+        refuses: Checks the precision error and the remedy for this lane."""
     field_vector = jnp.ones(1, dtype=jnp.complex64)
     variance = jnp.ones((), dtype=jnp.float32)
     refuses(
@@ -228,40 +216,3 @@ def test_kalman_requires_float64(refuses, model, plant, scenario):
         jnp.zeros((1, 2)), jnp.eye(2)[None] * variance, 0.1, 0.1
     )
     refuses(prior.update, field_vector, field_vector.real)
-    command = model.operating_point
-    probes = (command,)
-    refuses(tt.KalmanEstimator.build, model, probes=probes)
-    estimator = tt.KalmanEstimator(prior, probes, 0, command)
-    refuses(estimator.estimate, model, command, plant)
-
-
-def test_loop_drivers_require_float64(refuses, model, plant, scenario):
-    """Fails if any public loop reaches its simulation with a float32 field.
-
-    Args:
-        refuses: Checks the precision error and the remedy for this lane.
-        model: Single-pixel dark-zone model with a complex64 Jacobian.
-        scenario: Forked optical system with a float32 entrance field.
-    """
-    p = scenario.params
-    field = p["input_field"]
-    seams = (
-        plant,
-        model,
-        tt.EFCController(
-            jnp.zeros((1, 2), model.stack_weights.dtype),
-            model.stack_weights,
-            jnp.asarray(0.5, model.stack_weights.dtype),
-        ),
-        tt.OracleEstimator(),
-    )
-    refuses(tt.close_dark_hole, *seams, n_steps=1)
-    maintenance = dict(n_steps=1, dt_s=1.0)
-    refuses(tt.maintain_dark_hole, *seams, **maintenance)
-    refuses(
-        tt.maintained_residual_field,
-        *seams,
-        **maintenance,
-        epoch=Epoch(),
-    )
-    refuses(tt.lowfs_calibrate, p["system"], field, arm="wfs", stage="shared_dm")
