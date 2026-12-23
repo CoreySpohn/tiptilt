@@ -307,7 +307,7 @@ def test_a_sensed_field_errs_by_its_scatter():
     def frames(ready, believed):
         def charge(command):
             light = collect(ready, Wavefront(DM, command)).charge
-            return light.weigh("component", jnp.ones(4)).data
+            return light.weigh("component", jnp.ones(5)).data
 
         still, clean = jnp.zeros(len(DM)), star_field(believed, DM)
         # Two wavelengths and four places in a pixel have nearly one field.
