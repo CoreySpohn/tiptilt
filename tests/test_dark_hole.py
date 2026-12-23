@@ -234,9 +234,12 @@ def test_the_loop_expects_the_light_of_its_command(world):
     """Fails if the command counts twice, in the exposure and in the coefficients.
 
     The star's field comes from an exposure that holds the command, and the loop asks
-    for it at the command. Twice the command would undo the hole.
+    for it at the command. Twice the command would undo the hole. The camera is given a
+    drift of zero, or it adds the light of the scatter that it expects.
     """
-    light = collect(world.ready).charge.data[0]
+    names = world.ready.telescope.drift.names
+    still = Wavefront(names, jnp.zeros(len(names)))
+    light = collect(world.ready, still).charge.data[0]
     field = world.loop.star.at(world.loop.held)
     expected = FRAME_S * jnp.sum(jnp.abs(field) ** 2, axis=0)
     miss = jnp.abs(expected - light)[world.inside]
