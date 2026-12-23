@@ -91,6 +91,7 @@ def _sky(planet):
         jnp.linspace(500, 600, 4),
         jnp.array([0.0, 90, 180]),
         jnp.full((1, 4, 3), planet),
+        held="linear",
     )
     return Scene.from_classical(
         FlatStar(STAR, 0.0),
