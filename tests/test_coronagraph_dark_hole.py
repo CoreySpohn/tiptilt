@@ -2,9 +2,8 @@
 
 This is the integration that makes the dark hole real: a deformable mirror in
 the entrance pupil, a multi-scale vortex coronagraph and a Lyot stop, and a
-two-dimensional dark zone dug against a broadband-in-frequency aberration -- by
-the oracle loop (perfect knowledge) and by the honest estimated loop (the field
-recovered from probe images).
+two-dimensional dark zone dug against a broadband-in-frequency aberration by
+the law applied to the known field.
 """
 
 import jax.numpy as jnp
@@ -22,16 +21,9 @@ from physicaloptix import (
     fourier_dm_basis,
 )
 from physicaloptix.elements import SampledOptic
+from scenes import dig
 
-from tiptilt import (
-    DarkZoneModel,
-    EFCController,
-    OracleEstimator,
-    PairwiseEstimator,
-    Plant,
-    close_dark_hole,
-    probe_set,
-)
+from tiptilt import DarkZoneModel, EFCController
 
 pytestmark = pytest.mark.float64_only(reason="deep-contrast vortex dark-hole control")
 
@@ -95,27 +87,7 @@ class TestCoronagraphDarkHole:
     def test_oracle_digs_a_real_dark_hole_in_the_vortex(self):
         path, _dm, input_field, _model_field, mask = _vortex_path()
         model = DarkZoneModel.build(path, 0, mask, jacobian_field=input_field)
-        _, history = close_dark_hole(
-            Plant.build(path, input_field, 0),
-            model,
-            EFCController.build(model, gain=0.5, regularization=1e-8),
-            OracleEstimator(),
-            n_steps=15,
-        )
+        controller = EFCController.build(model, gain=0.5, regularization=1e-8)
+        _, history = dig(model, controller, input_field, 15)
         # Perfect knowledge carves the region deep: orders of magnitude.
         assert float(history[-1]) < 1e-3 * float(history[0])
-
-    @pytest.mark.slow
-    def test_estimated_loop_digs_a_real_dark_hole_in_the_vortex(self):
-        path, dm, input_field, model_field, mask = _vortex_path()
-        probes = probe_set(dm, amplitude_nm=2.0, light=model_field.data, n_probes=4)
-        model = DarkZoneModel.build(path, 0, mask, jacobian_field=model_field)
-        _, history = close_dark_hole(
-            Plant.build(path, input_field, 0),
-            model,
-            EFCController.build(model, gain=0.4, regularization=1e-6),
-            PairwiseEstimator(tuple(probes), regularization=0.0),
-            n_steps=18,
-        )
-        # The honest loop digs a real hole; depth floors on the model mismatch.
-        assert float(history[-1]) < 0.1 * float(history[0])

@@ -15,13 +15,10 @@ from physicaloptix import (
     Stage,
     fourier_dm_basis,
 )
-from physicaloptix.stats import dark_zone_mask
 
-from tiptilt import Plant
 from tiptilt.control import DarkZoneModel
 from tiptilt.sensing import (
     KalmanFieldEstimator,
-    estimate_field_pairwise,
     pairwise_estimate,
     probe_set,
 )
@@ -186,99 +183,3 @@ def _model(path, mask, design_field):
     return DarkZoneModel.build(
         path, 0, mask, jacobian_field=design_field, materialize_jacobian=False
     )
-
-
-class TestEstimateFieldThroughPath:
-    def _aberrated_input(self, aperture, xg, yg, wl):
-        opd = (
-            3.0 * np.cos(2 * np.pi * 4 * xg)
-            + 2.0 * np.cos(2 * np.pi * 3 * yg)
-            + 2.0 * np.cos(2 * np.pi * 5 * (xg + yg) / np.sqrt(2))
-        )
-        return aperture * np.exp(1j * 2 * np.pi * opd / wl)
-
-    def _setup(self):
-        path, dm_basis, aperture, (xg, yg), pupil, focal, model_field, wl = (
-            _simple_dm_path()
-        )
-        e_in = self._aberrated_input(aperture, xg, yg, wl)
-        input_field = Field(data=jnp.asarray(e_in), grid=pupil, plane=PlaneKind.PUPIL)
-        mask = dark_zone_mask(
-            focal, inner_working_angle_lod=2.0, outer_working_angle_lod=7.0
-        )
-        out, _ = path.propagate(input_field)
-        return path, dm_basis, input_field, model_field, mask, out.data
-
-    def test_oracle_model_recovers_to_linearization_floor(self):
-        # An exact model (the true field) isolates the estimator + linearization.
-        path, dm_basis, input_field, _, mask, focal_data = self._setup()
-        e_true = focal_data[mask]
-        probes = probe_set(
-            dm_basis, amplitude_nm=2.0, light=input_field.data, n_probes=4
-        )
-        plant = Plant.build(path, input_field, 0)
-        model = _model(path, mask, input_field)
-        e_hat = estimate_field_pairwise(plant, model, jnp.zeros(model.n_total), probes)
-        err = float(jnp.max(jnp.abs(e_hat - e_true)))
-        assert err < 0.03 * float(jnp.max(jnp.abs(e_true)))
-
-    def test_honest_model_recovers_within_model_uncertainty(self):
-        # The hardware-realistic case: the probe response is modelled on the
-        # UNABERRATED pupil, so the single-shot estimate floors near the
-        # aberration level (~0.09 rad here). Good enough to close the loop.
-        path, dm_basis, input_field, model_field, mask, focal_data = self._setup()
-        e_true = focal_data[mask]
-        probes = probe_set(
-            dm_basis, amplitude_nm=2.0, light=input_field.data, n_probes=4
-        )
-        plant = Plant.build(path, input_field, 0)
-        model = _model(path, mask, model_field)
-        e_hat = estimate_field_pairwise(plant, model, jnp.zeros(model.n_total), probes)
-        err = float(jnp.max(jnp.abs(e_hat - e_true)))
-        assert err < 0.15 * float(jnp.max(jnp.abs(e_true)))
-
-    def test_more_flux_reduces_error(self):
-        from optixstuff import Detector
-
-        from tiptilt.maintenance import make_detector
-
-        path, dm_basis, input_field, _, mask, focal_data = self._setup()
-        e_true = focal_data[mask]
-        scale = float(jnp.max(jnp.abs(e_true)))
-        peak = float(jnp.max(jnp.abs(focal_data) ** 2))
-        probes = probe_set(
-            dm_basis, amplitude_nm=3.0, light=input_field.data, n_probes=6
-        )
-        model = _model(path, mask, input_field)
-
-        def mean_error(flux):
-            plant = Plant.build(
-                path,
-                input_field,
-                0,
-                detector=make_detector(
-                    wavelength_nm=500.0,
-                    detector_model=Detector(
-                        pixel_scale_arcsec=0.01, shape=focal_data.shape
-                    ),
-                    flux=flux,
-                    reference_peak=peak,
-                ),
-            )
-
-            errs = []
-            for s in range(8):
-                e_hat = estimate_field_pairwise(
-                    plant,
-                    model,
-                    jnp.zeros(model.n_total),
-                    probes,
-                    key=jax.random.PRNGKey(s),
-                )
-                errs.append(float(jnp.max(jnp.abs(e_hat - e_true))))
-            return float(np.mean(errs))
-
-        err_low = mean_error(1e5)
-        err_high = mean_error(1e9)
-        assert err_high < err_low  # more photons, better estimate
-        assert err_high < 0.05 * scale

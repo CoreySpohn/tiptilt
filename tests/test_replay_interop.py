@@ -1,9 +1,10 @@
-"""Replay of a maintained residual through the coronagraphoto renderer."""
+"""Replay of a tabulated residual through the coronagraphoto renderer."""
 
 from dataclasses import replace
 
 import coronagraphoto as cp
 import equinox as eqx
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -15,21 +16,41 @@ from optixstuff import (
     NO_LINEAR_BOUND,
     ConstantThroughput,
     Detector,
+    FocalResponse,
     Instrument,
     Observatory,
     SimplePupil,
     Telescope,
 )
 from optixstuff.coronagraph import AbstractTableCoronagraph
-from optixstuff.grids import Image, Measure, PixelGrid, SkyOrientation, resample
+from optixstuff.grids import (
+    Frame,
+    Image,
+    Measure,
+    PixelGrid,
+    SkyOrientation,
+    resample,
+)
 from optixstuff.spectral import Band
+from physicaloptix import (
+    Field,
+    Fraunhofer,
+    ModeBasis,
+    OpticalPath,
+    PhaseScreen,
+    PlaneKind,
+    Stage,
+)
 from skyscapes.scene import FlatStar, Scene
-from test_residual_export import COMMON, WL, _dug_command0, _loop, _setup
 
-from tiptilt.maintenance import maintained_residual_field
 from tiptilt.speckle import TabulatedSpeckleField
 
-pytestmark = pytest.mark.float64_only(reason="replay of controlled residuals")
+pytestmark = pytest.mark.float64_only(reason="replay of speckle residuals")
+
+WL = 500.0
+N_FRAMES, FRAME_S = 6, 1.0
+KS = [(3, 1), (3, 0), (2, 1), (4, 1)]  # cycles per pupil of the mirror's modes
+DRIFT_NM_PER_S = np.array([1.0, -0.6, 0.8, -0.4]) * 0.3
 
 SCENE_EPOCH = Epoch(2451545.0)
 HARDWARE_EPOCH = Epoch(2451552.0)  # seven days after the scene epoch
@@ -39,7 +60,7 @@ STAR_FLUX = 1.0e6  # photons / s / nm / m^2
 AREA_M2, THROUGHPUT, SURVIVAL = 0.5, 0.4, 0.9
 QE_CURVE = (np.array([400.0, 600.0]), np.array([0.9, 0.7]))
 DETECTOR_N = 24  # 24 lambda/D wide, wider than the 16 lambda/D speckle field
-TIMES_S = np.arange(COMMON["n_steps"]) * COMMON["dt_s"]
+TIMES_S = np.arange(N_FRAMES) * FRAME_S
 
 
 class FloorCoronagraph(AbstractTableCoronagraph):
@@ -108,26 +129,65 @@ def _antiphase_field(response):
     return field, cell
 
 
+def _basis(pupil, freqs):
+    x, y = map(np.asarray, pupil.coordinates())
+    waves = [2 * np.pi * (kx * x + ky * y) for kx, ky in freqs]
+    stack = jnp.asarray(np.stack([4.0 * f(w) for w in waves for f in (np.cos, np.sin)]))
+    return ModeBasis(B=stack, coeffs=jnp.zeros(stack.shape[0]))
+
+
+def _residual():
+    """A drift in front of a mirror at rest, replayed from a table.
+
+    The response holds the four drifting modes and then the eight of the mirror.
+    """
+    pupil = PixelGrid.pupil(16)
+    focal = PixelGrid.focal(32, 0.5, Frame(WL, 1.0, "circumscribed"))
+    x, y = map(np.asarray, pupil.coordinates())
+    aperture = (x**2 + y**2 <= 0.25).astype(complex)
+    entrance = Field(data=jnp.asarray(aperture), grid=pupil, plane=PlaneKind.PUPIL)
+    path = OpticalPath(
+        stages=(
+            Stage("wfe", PhaseScreen(_basis(pupil, KS[:2]), pupil, wavelength_nm=WL)),
+            Stage("dm", PhaseScreen(_basis(pupil, KS), pupil, wavelength_nm=WL)),
+            Stage("science", Fraunhofer(grid_in=pupil, grid_out=focal)),
+        )
+    )
+
+    def focal_field(coefficients):
+        screens = {"wfe": coefficients[:4], "dm": coefficients[4:]}
+        return path.with_commands(screens).propagate(entrance)[0].data
+
+    flat = jnp.zeros(12)
+    out, _ = path.propagate(entrance)
+    response = FocalResponse(
+        focal_field(flat),
+        jnp.moveaxis(jax.jacfwd(focal_field)(flat), -1, 0),
+        out.grid,
+        entrance.energy(),
+        WL,
+        wavelength_law="opd",
+        remainder=None,
+    )
+    table = np.zeros((N_FRAMES, 12))
+    table[:, :4] = TIMES_S[:, None] * DRIFT_NM_PER_S
+    return TabulatedSpeckleField(
+        response, TIMES_S, jnp.asarray(table), epoch=HARDWARE_EPOCH
+    )
+
+
 @pytest.fixture(scope="module")
 def world():
     """The residual, an antiphase table, and an observatory around a floor."""
-    path, entrance, mask = _setup()
-    command0 = _dug_command0(path, entrance, mask)
-    kwargs = dict(epoch=HARDWARE_EPOCH, **COMMON)
-    closed, _ = maintained_residual_field(
-        *_loop(path, entrance, mask, command0=command0), **kwargs
-    )
-    open_loop, _ = maintained_residual_field(
-        *_loop(path, entrance, mask, command0=command0, gain=0.0), **kwargs
-    )
-    anti, cell = _antiphase_field(closed.response)
+    residual = _residual()
+    anti, cell = _antiphase_field(residual.response)
     peak = max(
         float(
             jnp.max(jnp.abs(f.realize(wavelength_nm=WL, elapsed_s=TIMES_S).image.data))
         )
-        for f in (closed, open_loop, anti)
+        for f in (residual, anti)
     )
-    frame = closed.grid.frame
+    frame = residual.grid.frame
     assert peak > 0.0
     # A floor well above every excess keeps the clip at zero from binding.
     floor = 8.0 * peak
@@ -155,11 +215,9 @@ def world():
         Telescope(pupil), (configuration("other"), configuration("imager"))
     )
     return dict(
-        closed=closed,
-        open=open_loop,
+        residual=residual,
         anti=anti,
         cell=cell,
-        mask=mask,
         observatory=observatory,
         detector=detector,
         scale=scale,
@@ -244,16 +302,15 @@ def _event_d(k):
     return OFFSET_D + k * s2d
 
 
-def test_maintained_residual_reports_no_linear_bound(world):
-    """Fails if a maintained residual reports a valid or curable word.
+def test_a_response_without_a_record_reports_no_linear_bound(world):
+    """Fails if a response with no remainder record reports a valid or curable word.
 
-    Its response is the loop's tangent with no remainder record, closed or
-    open loop, so every realization reports NO_LINEAR_BOUND and never
-    OUT_OF_LINEAR_RANGE, which a smaller step could cure. Exact.
+    The response is a tangent with no remainder bound, so every realization
+    reports NO_LINEAR_BOUND and never OUT_OF_LINEAR_RANGE, which a smaller step
+    could cure. Exact.
     """
-    for name in ("closed", "open"):
-        words = world[name].realize(wavelength_nm=WL, elapsed_s=TIMES_S).status
-        np.testing.assert_array_equal(words, NO_LINEAR_BOUND)
+    words = world["residual"].realize(wavelength_nm=WL, elapsed_s=TIMES_S).status
+    np.testing.assert_array_equal(words, NO_LINEAR_BOUND)
 
 
 def test_replay_rates_carry_the_word(world):
@@ -263,13 +320,13 @@ def test_replay_rates_carry_the_word(world):
     in the detector frame, and the render without the field carries zero.
     Exact.
     """
-    with_field, without, _ = _replay(world, world["closed"], _event_d(2))
+    with_field, without, _ = _replay(world, world["residual"], _event_d(2))
     assert int(with_field.status) == NO_LINEAR_BOUND
     assert int(without.status) == 0
     assert with_field.frame == without.frame == "detector"
 
 
-def test_replay_matches_the_propagated_field_across_the_selection_boundary(world):
+def test_replay_matches_the_realized_field_across_the_selection_boundary(world):
     """Fails if the replay changes the sign, scale, clock or yield of the residual.
 
     The imager is the second configuration; the first holds no speckle field.
@@ -279,28 +336,25 @@ def test_replay_matches_the_propagated_field_across_the_selection_boundary(world
     above (the yield is neither unity nor flat). The hardware epoch is seven
     days after the scene epoch, so the clock reads the shifted event.
     Tolerance, three separate bounds. Propagation linearization: zero here,
-    because the truth is the field's own linear model (its tie to direct
-    propagation is the check in the export tests). Clock conditioning: the
+    because the truth is the field's own linear model. Clock conditioning: the
     event time is rounded to binary64 at 7 days, which moves the field clock by
     4 eps of that time; the rate changes by at most its largest step per
     second. Floating-point subtraction: the two renders each carry 8 roundoffs
     of the pixel's total rate.
     """
-    field = world["closed"]
+    field = world["residual"]
     clock_s = 4 * eps(np.float64) * OFFSET_D * d2s
     peak = 0.0
     for k in (0, 2, 5):
         with_field, without, sampling = _replay(world, field, _event_d(k))
-        truth = _truth(world, field, k * COMMON["dt_s"], sampling)
+        truth = _truth(world, field, k * FRAME_S, sampling)
         steps = np.abs(
-            _truth(world, field, (k + 1) * COMMON["dt_s"], sampling) - truth
-        ) + np.abs(
-            _truth(world, field, max(k - 1, 0) * COMMON["dt_s"], sampling) - truth
-        )
+            _truth(world, field, (k + 1) * FRAME_S, sampling) - truth
+        ) + np.abs(_truth(world, field, max(k - 1, 0) * FRAME_S, sampling) - truth)
         replay = np.asarray(with_field.star_leakage - without.star_leakage)[0]
         inside = np.asarray(with_field.supported)[0]
         subtraction = ulps(8, np.asarray(with_field.star_leakage)[0])
-        bound = steps / COMMON["dt_s"] * clock_s + subtraction
+        bound = steps / FRAME_S * clock_s + subtraction
         np.testing.assert_allclose(
             replay[inside], truth[inside], rtol=0, atol=float(np.max(bound[inside]))
         )
@@ -320,7 +374,7 @@ def test_clock_follows_the_field_epoch_not_the_scene(world):
     hardware clock. Exact algebra at each side: eight roundoffs of the
     rate. The event sits inside the table, away from its held ends.
     """
-    field = world["closed"]
+    field = world["residual"]
     k = 3
     later = TabulatedSpeckleField(
         field.response,
@@ -335,7 +389,7 @@ def test_clock_follows_the_field_epoch_not_the_scene(world):
     assert np.max(np.abs(reference)) > 0.0
     # The table holds its last row beyond its end, so a clock that ran off the
     # table would give the last row's image at every event: this one must not.
-    end, base_end, _ = _replay(world, field, _event_d(COMMON["n_steps"] - 1))
+    end, base_end, _ = _replay(world, field, _event_d(N_FRAMES - 1))
     assert not np.array_equal(
         np.asarray(end.star_leakage - base_end.star_leakage), reference
     )
@@ -382,37 +436,6 @@ def test_constructed_antiphase_pixel_is_below_the_floor(world):
     )
 
 
-def test_closed_loop_replay_is_below_open_loop_in_the_dark_hole(world):
-    """Fails if the replay drops the controller's conditioning of the residual.
-
-    Reference: the field's own realization, summed over the dark-zone cells
-    (the check of the export tests); the rendered image is compared over the
-    detector pixels that cover the same hole.
-    """
-    late = (COMMON["n_steps"] - 1) * COMMON["dt_s"]
-    realized = [
-        float(
-            jnp.mean(
-                jnp.abs(
-                    world[name].realize(wavelength_nm=WL, elapsed_s=late).image.data
-                )[world["mask"]]
-            )
-        )
-        for name in ("closed", "open")
-    ]
-    assert realized[0] < realized[1]
-    scale = world["scale"]
-    x, y = (np.asarray(c) / scale for c in world["detector"].grid.coordinates())
-    hole = (np.abs(x - 3.0) < 0.8) & (np.abs(y - 1.0) < 0.8)
-    assert hole.any()
-    rendered = []
-    for name in ("closed", "open"):
-        with_field, without, _ = _replay(world, world[name], _event_d(late))
-        diff = np.asarray(with_field.star_leakage - without.star_leakage)[0]
-        rendered.append(float(np.mean(np.abs(diff[hole]))))
-    assert rendered[0] < rendered[1]
-
-
 def test_strict_support_zeroes_beyond_the_field_and_static_keeps_the_floor(world):
     """Fails if the support rule ignores the speckle field's footprint.
 
@@ -421,7 +444,7 @@ def test_strict_support_zeroes_beyond_the_field_and_static_keeps_the_floor(world
     the render without a field there, and the two renders agree inside the
     support (bitwise: the same program and arrays).
     """
-    field = world["closed"]
+    field = world["residual"]
     time_d = _event_d(2)
     strict, base, _ = _replay(world, field, time_d)
     kept, _, _ = _replay(world, field, time_d, static_beyond_speckle=True)
@@ -446,6 +469,6 @@ def test_strict_support_zeroes_beyond_the_field_and_static_keeps_the_floor(world
 
 def test_explicit_pointing_offset_is_refused_on_the_replay_route(world):
     """An explicit zero offset is not rendered, whether or not a field is installed."""
-    observatory = _install(world["observatory"], world["closed"])
+    observatory = _install(world["observatory"], world["residual"])
     with pytest.raises(NotImplementedError):
         _render(observatory, _event_d(1), offset_mas=(0.0, 0.0))

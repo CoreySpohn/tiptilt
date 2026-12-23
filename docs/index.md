@@ -14,19 +14,17 @@ propagation engine (`physicaloptix`) deliberately leaves out:
    wavefront-error realization, delivered as a time-varying speckle
    residual implementing the `optixstuff.AbstractSpeckleField` contract
    on top of the `(E_nom, G)` linearization the engine provides.
-2. **Wavefront control.** Wavefront-sensor estimators, a reconstructor
-   over the same `(E_nom, G)` product (electric-field conjugation in
-   space, a modal loop on the ground), and a differentiable control
-   loop that commands the deformable mirror.
+2. **Wavefront control.** Focal-plane and low-order sensing, control
+   laws over a dark-zone linearization, deformable-mirror models, and a
+   loop that holds a dark hole on science frames.
 
-The library keeps its devices and control loop private and exposes only
-the resulting residual through the speckle seam, so the image and yield
-layers pick it up without any change. Space wavefront control is the
-priority; atmospheric turbulence shares the loop, the mode basis, and
-the residual interface.
+A residual enters the imaging chain through the speckle seam, so the
+image and yield layers pick it up without any change. Space wavefront
+control is the priority; atmospheric turbulence shares the mode basis
+and the residual interface.
 
-The module `tiptilt.dark_hole` closes a loop in another way: on the frames of
-the science, whatever makes them. It senses the star's field with known dithers,
+The module `tiptilt.dark_hole` closes a loop on the frames of the
+science, whatever makes them. It senses the star's field with known dithers,
 holds a dark hole with a gain solved once, and hands on the commands and the
 drift that it believed in, so that all frames of a held hole can be fitted
 together. The README has an example.

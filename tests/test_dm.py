@@ -22,19 +22,16 @@ from physicaloptix import (
     command_response,
     linearize_shared,
 )
-from scenes import hardware_dm, oracle_dig
+from scenes import dig, hardware_dm, oracle_dig
 
-from tiptilt import Plant
 from tiptilt.control import (
     DarkZoneModel,
     EFCController,
-    close_dark_hole,
 )
 from tiptilt.dm import (
     ActuatorDM,
     ActuatorLattice,
 )
-from tiptilt.sensing import OracleEstimator
 
 WL = 500.0
 
@@ -134,8 +131,8 @@ class TestActuatorLattice:
         assert surface.max() == pytest.approx(1.0, rel=2e-3)
 
     @pytest.mark.float64_only(reason="wavefront control")
-    def test_actuator_dm_is_a_phase_screen_that_the_driver_commands(self):
-        """Fails if the driver or shared trunk cannot command an implicit lattice."""
+    def test_actuator_dm_is_a_phase_screen_that_a_law_commands(self):
+        """Fails if a law or a shared trunk cannot command an implicit lattice."""
         npix = 32
         grid = PixelGrid.pupil(npix)
         focal = PixelGrid.focal(48, 0.4, Frame(WL, 1.0, "circumscribed"))
@@ -159,13 +156,8 @@ class TestActuatorLattice:
         fxg, fyg = map(np.asarray, focal.coordinates())
         mask = jnp.asarray((np.abs(fxg - 3.0) < 0.8) & (np.abs(fyg - 1.0) < 0.8))
         model = DarkZoneModel.build(path, 0, mask, jacobian_field=field)
-        command, history = close_dark_hole(
-            Plant.build(path, field, 0),
-            model,
-            EFCController.build(model, gain=0.6, regularization=1e-6),
-            OracleEstimator(),
-            n_steps=12,
-        )
+        controller = EFCController.build(model, gain=0.6, regularization=1e-6)
+        command, history = dig(model, controller, field, 12)
         assert command.shape == (n * n,)
         assert float(history[-1]) < 0.1 * float(history[0])
         assert np.asarray(dm.surface(command)).shape == (npix, npix)

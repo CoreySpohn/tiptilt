@@ -5,14 +5,12 @@ from dataclasses import field as dataclass_field
 
 import jax.numpy as jnp
 import numpy as np
-from hwoutils.constants import d2s, nm2m
 from optixstuff.grids import Frame, PixelGrid
 from physicaloptix import (
     BeamSplitter,
     Branch,
     Field,
     Fraunhofer,
-    Fresnel,
     ModeBasis,
     OpticalPath,
     OpticalSystem,
@@ -22,9 +20,8 @@ from physicaloptix import (
     zernike_basis,
 )
 
-from tiptilt import Plant
-from tiptilt.control import DarkZoneModel, EFCController, close_dark_hole
-from tiptilt.sensing import OracleEstimator, probe_set
+from tiptilt.control import DarkZoneModel, EFCController
+from tiptilt.sensing import probe_set
 
 WL = 500.0
 DIAM_M = 0.02
@@ -35,6 +32,27 @@ class Scenario:
     """The optics, the drive and the budget of one small problem."""
 
     params: dict = dataclass_field(default_factory=dict)
+
+
+def dig(model, controller, field, n_steps):
+    """Apply a law to the known field, step by step: ``(command, contrast history)``.
+
+    Args:
+        model: The ``DarkZoneModel``.
+        controller: The law. One that can relinearize does so at every command.
+        field: The true entrance field, sent through the model's path.
+        n_steps: Steps from a flat mirror.
+    """
+    command, history = jnp.zeros(model.n_total), []
+    relinearize = getattr(controller, "relinearize", None)
+    for _ in range(n_steps):
+        data = model.focal_of(command, field)
+        history.append(model.contrast(data))
+        if relinearize is not None:
+            controller = relinearize(command)
+        controller, delta = controller.command_delta(model.dark_zone_unweighted(data))
+        command = command + delta
+    return command, jnp.stack(history)
 
 
 def oracle_dig(params, gain=None):
@@ -50,10 +68,7 @@ def oracle_dig(params, gain=None):
         gain=params["gain"] if gain is None else gain,
         regularization=params["regularization"],
     )
-    plant = Plant.build(params["path"], params["input_field"], params["dm_indices"])
-    return close_dark_hole(
-        plant, model, controller, OracleEstimator(), n_steps=params["n_steps"]
-    )
+    return dig(model, controller, params["input_field"], params["n_steps"])
 
 
 def _fourier_basis(npix, freqs, amp_nm=5.0):
@@ -74,195 +89,6 @@ def _aperture(npix):
     axis = 2 * np.arange(npix) - (npix - 1)
     aperture = axis[:, None] ** 2 + axis[None, :] ** 2 <= npix**2
     return grid, xg, yg, aperture
-
-
-def dig_from_cold(npix=16, n_steps=15, actuator_dm=False):
-    """A single-DM dig from a static phase aberration (the digging baseline).
-
-    Args:
-        npix: Pupil sampling.
-        n_steps: Control iterations.
-        actuator_dm: Command a programmable actuator-lattice ``ActuatorDM``
-            (influence functions, actuator-space commands) instead of the
-            modal Fourier mirror.
-
-    Returns:
-        A ``Scenario``.
-    """
-    grid, xg, yg, aperture = _aperture(npix)
-    focal = PixelGrid.focal(32, 0.5, Frame(WL, DIAM_M, "circumscribed"))
-    if actuator_dm:
-        from tiptilt.dm import ActuatorDM
-
-        n_across = max(12, npix // 2)
-        device = ActuatorDM.build(
-            grid, n_across=n_across, pitch=1.0 / n_across, wavelength_nm=WL
-        )
-        dm = device.basis.influence_basis(grid)
-        dm_stage = Stage("dm", device)
-    else:
-        dm = _fourier_basis(npix, [(3, 1), (3, 0), (2, 1), (4, 1)])
-        dm_stage = Stage("dm", PhaseScreen(dm, grid, wavelength_nm=WL))
-    path = OpticalPath(
-        stages=(
-            dm_stage,
-            Stage("science", Fraunhofer(grid_in=grid, grid_out=focal)),
-        )
-    )
-    opd = 3.0 * np.cos(2 * np.pi * (3 * xg + yg))
-    input_field = Field(
-        data=jnp.asarray(aperture * np.exp(1j * 2 * np.pi * opd / WL)),
-        grid=grid,
-        plane=PlaneKind.PUPIL,
-    )
-    model_field = Field(data=aperture, grid=grid, plane=PlaneKind.PUPIL)
-    fxg, fyg = map(np.asarray, focal.coordinates())
-    mask = jnp.asarray((np.abs(fxg - 3.0) < 0.6) & (np.abs(fyg - 1.0) < 0.8))
-    # Stroke minimization aims at a RELATIVE target: 5 percent of the actual
-    # starting contrast (an absolute default can sit above the initial level,
-    # where the least-stroke answer is correctly to do nothing).
-    out, _ = path.propagate(input_field)
-    initial = float(jnp.mean(jnp.abs(out.data[mask]) ** 2))
-    return Scenario(
-        params=dict(
-            path=path,
-            input_field=input_field,
-            model_field=model_field,
-            dm_indices=0,
-            mask=mask,
-            n_steps=n_steps,
-            gain=0.6,
-            regularization=1e-8,
-            probes=probe_set(dm, amplitude_nm=2.0, light=aperture, n_probes=3),
-            target_contrast=0.05 * initial,
-        ),
-    )
-
-
-def one_dm_vs_two_dm(npix=16, n_steps=25):
-    """The two-sided amplitude-speckle pair: one DM floors, two DMs dig.
-
-    Args:
-        npix: Pupil sampling.
-        n_steps: Control iterations.
-
-    Returns:
-        Dict with ``one_dm`` and ``two_dm`` ``Scenario`` objects.
-    """
-    grid, xg, _yg, aperture = _aperture(npix)
-    focal = PixelGrid.focal(32, 0.5, Frame(WL, DIAM_M, "circumscribed"))
-    ripple = 1.0 + 0.15 * np.cos(2 * np.pi * 3 * xg)
-    input_field = Field(
-        data=aperture * ripple,
-        grid=grid,
-        plane=PlaneKind.PUPIL,
-    )
-    z = 0.0556 * DIAM_M**2 / (WL * nm2m)
-
-    def fresnel(dist, pin, pout):
-        return Fresnel(
-            grid=grid,
-            distance_m=dist,
-            beam_diameter_m=DIAM_M,
-            wavelength_nm=WL,
-            plane_in=pin,
-            plane_out=pout,
-            on_undersampled="record",
-        )
-
-    dm = _fourier_basis(
-        npix,
-        [(3, 0), (3, 1), (3, -1), (2, 0), (4, 0), (2, 1), (4, 1), (3, 2), (3, -2)],
-    )
-    path = OpticalPath(
-        stages=(
-            Stage("dm1", PhaseScreen(dm, grid, wavelength_nm=WL)),
-            Stage("relay", fresnel(z, PlaneKind.PUPIL, PlaneKind.INTERMEDIATE)),
-            Stage(
-                "dm2",
-                PhaseScreen(dm, grid, wavelength_nm=WL, plane=PlaneKind.INTERMEDIATE),
-            ),
-            Stage("back", fresnel(-z, PlaneKind.INTERMEDIATE, PlaneKind.PUPIL)),
-            Stage("science", Fraunhofer(grid_in=grid, grid_out=focal)),
-        )
-    )
-    fxg, fyg = map(np.asarray, focal.coordinates())
-    both = (np.abs(fxg - 3.0) < 0.6) | (np.abs(fxg + 3.0) < 0.6)
-    mask = jnp.asarray(both & (np.abs(fyg) < 0.6))
-    common = dict(
-        path=path,
-        input_field=input_field,
-        mask=mask,
-        n_steps=n_steps,
-        gain=0.5,
-        regularization=1e-7,
-        probes=probe_set(dm, amplitude_nm=2.0, light=aperture, n_probes=3),
-        target_contrast=1e-8,
-    )
-    return {
-        "one_dm": Scenario(params={**common, "dm_indices": (0,)}),
-        "two_dm": Scenario(params={**common, "dm_indices": (0, 2)}),
-    }
-
-
-def hold_against_drift(npix=16, n_steps=12):
-    """Dig, then hold a ramp drift: the maintenance benchmark.
-
-    Args:
-        npix: Pupil sampling.
-        n_steps: Maintenance frames.
-
-    Returns:
-        A ``Scenario`` with the dug ``command0``.
-    """
-    grid, _xg, _yg, aperture = _aperture(npix)
-    focal = PixelGrid.focal(32, 0.5, Frame(WL, DIAM_M, "circumscribed"))
-    drift_basis = _fourier_basis(npix, [(3, 1), (3, 0)], amp_nm=4.0)
-    dm = _fourier_basis(npix, [(3, 1), (3, 0), (2, 1), (4, 1)], amp_nm=4.0)
-    path = OpticalPath(
-        stages=(
-            Stage("wfe", PhaseScreen(drift_basis, grid, wavelength_nm=WL)),
-            Stage("dm", PhaseScreen(dm, grid, wavelength_nm=WL)),
-            Stage("science", Fraunhofer(grid_in=grid, grid_out=focal)),
-        )
-    )
-    input_field = Field(data=aperture, grid=grid, plane=PlaneKind.PUPIL)
-    fxg, fyg = map(np.asarray, focal.coordinates())
-    mask = jnp.asarray(
-        ((np.abs(fxg - 3.0) < 0.6) & (np.abs(fyg - 1.0) < 0.6))
-        | ((np.abs(fxg - 3.0) < 0.6) & (np.abs(fyg) < 0.6))
-    )
-    model = DarkZoneModel.build(path, 1, mask, jacobian_field=input_field)
-    command0, _ = close_dark_hole(
-        Plant.build(path, input_field, 1),
-        model,
-        EFCController.build(model, gain=0.6, regularization=1e-8),
-        OracleEstimator(),
-        n_steps=15,
-    )
-    directions = np.asarray([1.0, -0.7, 0.4, 0.9])
-    table = jnp.asarray(np.arange(1, n_steps + 1)[:, None] * 0.3 * directions[None, :])
-    dt_s = 10.0
-
-    def drift(time_d):
-        index = jnp.clip(jnp.asarray(time_d * d2s / dt_s, dtype=int), 0, n_steps - 1)
-        return table[index]
-
-    return Scenario(
-        params=dict(
-            path=path,
-            input_field=input_field,
-            dm_indices=1,
-            mask=mask,
-            drift=drift,
-            drift_stage=0,
-            n_steps=n_steps,
-            dt_s=dt_s,
-            gain=0.7,
-            regularization=1e-8,
-            command0=command0,
-        ),
-    )
 
 
 def _forked_system(npix=16, sci_ncpa_nm=0.0):
