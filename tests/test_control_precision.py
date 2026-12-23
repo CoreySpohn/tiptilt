@@ -10,6 +10,7 @@ from hwoutils.epoch import Epoch
 from hwoutils.leaves import canonical
 from hwoutils.precision import PrecisionError
 from physicaloptix.multichannel import ChannelLinearization, MultiChannelLinearization
+from scenes import wfs_plus_science
 
 import tiptilt as tt
 from tiptilt.sensing import probe_measurement
@@ -40,7 +41,7 @@ def refuses(request):
 
 @pytest.fixture(scope="module")
 def scenario():
-    setup = tt.wfs_plus_science(n_steps=1)
+    setup = wfs_plus_science(n_steps=1)
     setup.params["input_field"] = canonical(
         setup.params["input_field"], precision="float32"
     )
@@ -252,7 +253,6 @@ def test_loop_drivers_require_float64(refuses, model, plant, scenario):
     """
     p = scenario.params
     field = p["input_field"]
-    loop = dict(n_steps=1, gain=0.5, regularization=0.1)
     seams = (
         plant,
         model,
@@ -272,23 +272,4 @@ def test_loop_drivers_require_float64(refuses, model, plant, scenario):
         **maintenance,
         epoch=Epoch(),
     )
-    refuses(
-        tt.run_multichannel,
-        **{key: value for key, value in p.items() if key != "science"},
-        wavelength_nm=500.0,
-    )
     refuses(tt.lowfs_calibrate, p["system"], field, arm="wfs", stage="shared_dm")
-    refuses(
-        tt.run_pointing_loop,
-        p["system"],
-        field,
-        **loop,
-        corrector_stage="shared_dm",
-        drift_stage="drift",
-        sense="wfs",
-        science="sci",
-        mask=p["masks"]["sci"],
-        drift_table=p["drift_table"],
-    )
-    refuses(tt.run, scenario, "feedforward")
-    refuses(tt.sweep, {"science": scenario}, ["feedforward"], through="run")

@@ -1,11 +1,10 @@
-"""Contrast histories of the three loop drivers against stored references.
+"""Contrast histories of the two dark-hole drivers against stored references.
 
 Each driver runs the estimators (oracle, pairwise or Kalman) on its own
-path: ``close_dark_hole``, ``maintain_dark_hole`` and the testbed's ``run``.
+path: ``close_dark_hole`` and ``maintain_dark_hole``.
 The smallest scenarios exercise each estimator on each driver, and the
 histories are compared with the references in ``data/estimator_histories.npz``
-(float64 lane; the file also holds the stroke-capped command of the testbed
-dig). The loops are deterministic, so the only freedom is the XLA reduction
+(float64 lane). The loops are deterministic, so the only freedom is the XLA reduction
 order of the dark-zone sums and the least-squares solves.
 
 Bound: ``ulps(N_ULPS, peak)`` with ``peak`` the largest contrast of the
@@ -39,6 +38,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from hwoutils.testing import PeakRtol, PeakUlps, stored_reference
+from scenes import dig_from_cold, hold_against_drift
 
 from tiptilt import Plant
 from tiptilt.control import (
@@ -49,13 +49,6 @@ from tiptilt.control import (
 )
 from tiptilt.maintenance import maintain_dark_hole
 from tiptilt.sensing import KalmanEstimator, OracleEstimator, PairwiseEstimator
-from tiptilt.testbed import (
-    ALGORITHMS,
-    dig_from_cold,
-    hold_against_drift,
-    one_dm_vs_two_dm,
-    run,
-)
 
 GOLDEN = Path(__file__).parent / "data" / "estimator_histories.npz"
 N_ULPS = 64
@@ -111,10 +104,6 @@ def _histories():
     for name in ("oracle", "pairwise", "kalman"):
         _, history = _close(p, name)
         out[f"close_{name}"] = np.asarray(history)
-    for algorithm in ("oracle-efc", "pairwise-efc", "kalman-efc"):
-        result = run(dig, algorithm)
-        out[f"testbed_{algorithm}"] = np.asarray(result.history)
-    out["testbed_command"] = np.asarray(run(dig, "oracle-efc").command)
     hold = hold_against_drift(n_steps=4)
     out.update(_maintained(hold.params, dig.params["probes"]))
     return out
@@ -207,46 +196,3 @@ def test_maintenance_refuses_an_estimator_that_is_not_an_object(estimator):
             n_steps=2,
             dt_s=q["dt_s"],
         )
-
-
-def test_testbed_pairwise_without_probes_raises_value_error():
-    """Fails if a missing probe set surfaces as a KeyError."""
-    scenario = dig_from_cold(n_steps=2)
-    del scenario.params["probes"]
-    with pytest.raises(ValueError, match="requires probes"):
-        run(scenario, "pairwise-efc")
-
-
-def test_testbed_spec_places_the_probes_on_the_first_mirror():
-    """Fails if the testbed stops placing its probes on the model's first mirror."""
-    scenario = dig_from_cold(n_steps=2)
-    p = scenario.params
-    model = DarkZoneModel.build(
-        p["path"], p["dm_indices"], p["mask"], jacobian_field=p["input_field"]
-    )
-    estimator = ALGORITHMS["pairwise-efc"]["estimator"](scenario, model)(p)
-    assert len(estimator.probes) == len(p["probes"])
-    for stacked, probe in zip(estimator.probes, p["probes"], strict=True):
-        np.testing.assert_array_equal(np.asarray(stacked), np.asarray(probe))
-
-
-def test_testbed_spec_accepts_stacked_probes_on_the_second_mirror():
-    """Fails if stacked probes are re-embedded or bare probes miss the first mirror."""
-    scenario = one_dm_vs_two_dm(n_steps=1)["two_dm"]
-    p = scenario.params
-    model = DarkZoneModel.build(
-        p["path"],
-        p["dm_indices"],
-        p["mask"],
-        jacobian_field=p["input_field"],
-        materialize_jacobian=False,
-    )
-    first, second = model.indices
-    bare = p["probes"][0]
-    stacked = tuple(model.embed_command(probe, second) for probe in p["probes"][1:])
-    p["probes"] = (*stacked, bare)
-
-    estimator = ALGORITHMS["pairwise-efc"]["estimator"](scenario, model)(p)
-    expected = (*stacked, model.embed_command(bare, first))
-    for got, want in zip(estimator.probes, expected, strict=True):
-        np.testing.assert_array_equal(np.asarray(got), np.asarray(want))

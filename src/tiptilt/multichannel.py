@@ -7,7 +7,7 @@ private (non-common-path) error, which the solve cannot distinguish from
 shared drift and therefore INJECTS into the other arms (the aliasing failure
 mode this module makes measurable, not just avoidable).
 
-The machinery is three pieces on the existing seams:
+The machinery is two pieces on the existing seams:
 
 - ``MultiChannelModel``: the dark-zone views of a
   ``physicaloptix.MultiChannelLinearization`` -- per channel, the masked
@@ -16,12 +16,6 @@ The machinery is three pieces on the existing seams:
   sensed dark-zone field to shared-mode coefficients (a real least squares
   over the sensing arms' stacked blocks) and its negation as the shared-DM
   command. Exact matmuls; no re-propagation.
-- ``run_multichannel``: the co-run driver -- advance the drift on the TRUE
-  system, propagate the container ONCE per frame, sense the chosen arms
-  against their calibration reference frames, and command the shared
-  corrector. Histories are reported both ABSOLUTE and as EXCESS over the
-  reference (the static Airy + NCPA floor), the axis maintenance cares
-  about.
 """
 
 import equinox as eqx
@@ -30,9 +24,7 @@ import numpy as np
 from hwoutils.leaves import as_complex_leaf, as_float_leaf
 from hwoutils.precision import require_float64
 from jaxtyping import Array
-from physicaloptix import linearize_shared
 
-from tiptilt._loop import _closed_loop, _mask_stats, _require_stages
 from tiptilt.control import AbstractController
 
 
@@ -137,8 +129,8 @@ class FeedForwardController(AbstractController):
     weighting each arm's squared residual by its inverse variance. The delta
     is the negated shared-mode estimate times the gain. Because the arms' private
     errors are indistinguishable from shared drift in this solve, they are injected
-    into every corrected arm -- measure it with the aliasing scenario before
-    trusting a feed-forward loop.
+    into every corrected arm: measure that aliasing before trusting a
+    feed-forward loop.
 
     Attributes:
         solve_matrix: ``(m, 2 n_stacked)`` least-squares operator.
@@ -200,136 +192,3 @@ class FeedForwardController(AbstractController):
         z = jnp.concatenate([jnp.real(flat), jnp.imag(flat)])
         eps_hat = self.solve_matrix @ z
         return self, -self.gain * eps_hat
-
-
-def run_multichannel(
-    system,
-    input_field,
-    *,
-    shared_dm_stage,
-    drift_stage,
-    sense,
-    masks,
-    wavelength_nm,
-    drift_table,
-    n_steps,
-    gain,
-    regularization,
-    local_drift=None,
-    weights=None,
-    substeps=1,
-):
-    """Co-run a forked system under drift with cross-channel feed-forward.
-
-    Each frame: advance the shared drift (and any per-branch private drift)
-    on the TRUE system, propagate the container ONCE, read every channel's
-    dark zone, sense the chosen arms against their CALIBRATION REFERENCE
-    frames (the clean system's dark-zone fields), and apply the feed-forward
-    shared command. The sensing weights are a plain vector (equal by
-    default); ``substeps`` repeats the sense-and-correct inner loop per
-    drift frame (the v1 stand-in for a faster sensing cadence).
-
-    Args:
-        system: The ``OpticalSystem`` (trunk carries the drift screen and
-            the shared corrector).
-        input_field: The true entrance field.
-        shared_dm_stage: Trunk stage name of the shared corrector screen.
-        drift_stage: Trunk stage name of the drift carrier screen.
-        sense: Tuple of channel names whose dark zones feed the solve.
-        masks: Dict mapping every channel name to its focal mask.
-        wavelength_nm: Design wavelength of the linearization.
-        drift_table: ``(n_steps, m_shared)`` drift coefficients per frame.
-        n_steps: Number of frames.
-        gain: Feed-forward gain (0 = open loop).
-        regularization: Tikhonov term of the modal solve.
-        local_drift: Optional dict mapping a branch name to
-            ``(stage_name, table)`` -- that branch's private drift.
-        weights: Inverse variances of the sensing arms' estimates, in ``sense``
-            order (ones by default). A common scale has no effect without
-            regularization.
-        substeps: Sense-and-correct iterations per drift frame.
-
-    Returns:
-        Dict with ``command`` (final shared command), ``history`` (absolute
-        dark-zone contrast per channel), and ``excess`` (contrast of the
-        reference-subtracted field per channel -- the drift-tracking axis).
-
-    Raises:
-        KeyError: If a stage or branch name does not resolve.
-        TypeError: If the drift or shared corrector stage is not a
-            ``PhaseScreen``.
-    """
-    require_float64(
-        "run_multichannel",
-        system,
-        input_field,
-        drift_table,
-        local_drift,
-        gain,
-        regularization,
-        weights,
-    )
-    _require_stages(
-        system,
-        screens=((drift_stage, "drift"), (shared_dm_stage, "shared corrector")),
-        branch_stages=tuple(
-            (name, stage_name) for name, (stage_name, _) in (local_drift or {}).items()
-        ),
-    )
-
-    mcl = linearize_shared(
-        system,
-        input_field,
-        wavelength_nm=wavelength_nm,
-        shared_stage=shared_dm_stage,
-    )
-    model = MultiChannelModel.build(mcl, masks)
-    controller = FeedForwardController.build(
-        model,
-        sense=tuple(sense),
-        gain=gain,
-        regularization=regularization,
-        weights=weights,
-    )
-
-    local = {}
-    for name, (stage_name, table) in (local_drift or {}).items():
-        local[name] = (stage_name, as_float_leaf(table))
-    drift_table = as_float_leaf(drift_table)
-
-    def with_state(command, frame):
-        return system.with_commands(
-            trunk={drift_stage: drift_table[frame], shared_dm_stage: command},
-            branches={
-                name: {stage_name: table[frame]}
-                for name, (stage_name, table) in local.items()
-            },
-        )
-
-    def step(state, frame):
-        command, law = state
-        for _ in range(substeps):
-            outputs, _ = with_state(command, frame).propagate(input_field)
-            sensed = jnp.concatenate(
-                [
-                    outputs[name].data[model.mask(name)] - model.e_ref(name)
-                    for name in sense
-                ]
-            )
-            law, delta = law.command_delta(sensed)
-            command = command + delta
-        outputs, _ = with_state(command, frame).propagate(input_field)
-        stats = {
-            name: _mask_stats(outputs[name].data[model.mask(name)], model.e_ref(name))
-            for name in model.names
-        }
-        return (command, law), stats
-
-    (command, _), stats = _closed_loop(
-        step, (jnp.zeros(model.g_blocks[0].shape[1]), controller), n_steps, True
-    )
-    return {
-        "command": command,
-        "history": {name: stats[name][0] for name in model.names},
-        "excess": {name: stats[name][1] for name in model.names},
-    }

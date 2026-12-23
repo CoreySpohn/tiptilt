@@ -25,6 +25,7 @@ from physicaloptix import (
     command_response,
     linearize_shared,
 )
+from scenes import hardware_dm, oracle_dig
 
 from tiptilt import Plant
 from tiptilt.control import (
@@ -197,20 +198,18 @@ class TestActuatorLattice:
 @pytest.mark.float64_only(reason="wavefront control")
 class TestHardwareScenarios:
     def test_quantization_floor_ordering(self):
-        from tiptilt.testbed import hardware_dm, run
-
-        continuous = run(hardware_dm(), "oracle-efc").metrics.final_contrast
-        fine = run(hardware_dm(dac_step_nm=0.5), "oracle-efc").metrics.final_contrast
-        coarse = run(hardware_dm(dac_step_nm=3.0), "oracle-efc").metrics.final_contrast
+        continuous, fine, coarse = (
+            oracle_dig(hardware_dm(dac_step_nm=step).params)[1][-1]
+            for step in (None, 0.5, 3.0)
+        )
         assert continuous < fine < coarse
 
     def test_stuck_actuator_still_digs(self):
-        from tiptilt.testbed import hardware_dm, run
-
-        result = run(hardware_dm(stuck_nm=40.0), "oracle-efc")
-        open_loop = run(hardware_dm(stuck_nm=40.0), "open-loop")
-        assert result.metrics.final_contrast < 0.3 * result.metrics.initial_contrast
-        assert result.metrics.final_contrast < 0.3 * open_loop.metrics.final_contrast
+        params = hardware_dm(stuck_nm=40.0).params
+        history = oracle_dig(params)[1]
+        open_loop = oracle_dig(params, gain=0.0)[1]
+        assert history[-1] < 0.3 * history[0]
+        assert history[-1] < 0.3 * open_loop[-1]
 
 
 def _actuator_setup(npix=24, n_across=8, **hardware):

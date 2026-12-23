@@ -4,25 +4,21 @@
 dark-hole drivers. This file pins the remaining paths of the loop drivers: the
 matrix-free controller and a keyed detector in ``close_dark_hole``, the
 maintained-residual export (its drift table is read through a tabulated field
-on a nonzero epoch), and the cross-channel and pointing loops. The references
-are in ``data/close_variants.npz``, ``data/maintained_residual.npz`` and
-``data/channel_loops.npz`` (float64 lane). The loops are deterministic, so the
-only freedom is the XLA reduction order of the dark-zone sums, the conjugate
+on a nonzero epoch). The references are in ``data/close_variants.npz`` and
+``data/maintained_residual.npz`` (float64 lane). The loops are deterministic, so
+the only freedom is the XLA reduction order of the dark-zone sums, the conjugate
 gradient products and the least-squares solves.
 
 Bounds: ``ulps(N_ULPS, peak)`` with ``peak`` the largest magnitude of each
 stored array, for the keys that are direct linear algebra. The references were
 made on the Mac CPU build, where a rerun matches them exactly. The matrix-free
-controller (conjugate gradient to a tolerance) and the closed channel and
-pointing loops amplify the round-off of another XLA build (the Linux runner),
-so those keys are held to a relative-to-peak bound of four times the largest
-Linux-vs-macOS difference measured for that family:
+controller (conjugate gradient to a tolerance) amplifies the round-off of another
+XLA build (the Linux runner), so its keys are held to a relative-to-peak bound of
+four times the largest Linux-vs-macOS difference measured for them:
 
 - matrix-free histories: 5.3e-13 of peak (``oracle_matrix_free``,
   ``pairwise_matrix_free``);
-- matrix-free command: 1.1e-13 of peak;
-- channel contrasts of the ``ncpa`` and ``dual`` loops: 1.3e-11 of peak;
-- pointing history and residual: 4.4e-14 of peak.
+- matrix-free command: 1.1e-13 of peak.
 
 Every other key keeps ``N_ULPS``. The bounds stay far below the change a
 different conjugate-gradient tolerance or loop gain makes.
@@ -39,6 +35,7 @@ from hwoutils.epoch import Epoch
 from hwoutils.testing import PeakRtol, PeakUlps, stored_reference
 from optixstuff import FocalResponse
 from optixstuff.grids import Frame, PixelGrid
+from scenes import dig_from_cold, hold_against_drift
 
 from tiptilt import Plant
 from tiptilt.control import (
@@ -50,22 +47,11 @@ from tiptilt.control import (
 from tiptilt.maintenance import maintained_residual_field
 from tiptilt.sensing import KalmanEstimator, OracleEstimator, PairwiseEstimator
 from tiptilt.speckle import TabulatedSpeckleField
-from tiptilt.testbed import (
-    dig_from_cold,
-    dual_science_common_mode,
-    hold_against_drift,
-    pointing_jitter,
-    run,
-    wfs_plus_science,
-    wfs_private_aliasing,
-)
 
 DATA = Path(__file__).parent / "data"
 N_ULPS = 64  # tol: algorithm, the estimator pins' cross-platform allowance
 CG_HISTORY_RTOL = 2.2e-12  # tol: algorithm, 4x the Linux-vs-macOS drift of CG history
 CG_COMMAND_RTOL = 4.6e-13  # tol: algorithm, 4x the Linux-vs-macOS drift of CG command
-CHANNEL_RTOL = 5.2e-11  # tol: algorithm, 4x the Linux-vs-macOS drift of channels
-POINTING_RTOL = 1.8e-13  # tol: algorithm, 4x the Linux-vs-macOS drift of pointing
 REGEN = "TIPTILT_REGEN_GOLDEN"
 
 pytestmark = pytest.mark.float64_only(reason="wavefront control")
@@ -175,35 +161,11 @@ def _maintained_residual():
     return {"eps_table": field.eps_table, "history": history}
 
 
-def _channel_loops():
-    out = {}
-    for stem, scenario, algorithm in (
-        ("ncpa", wfs_plus_science(), "feedforward"),
-        ("aliasing", wfs_private_aliasing(), "feedforward"),
-        ("dual", dual_science_common_mode(), "feedforward"),
-        ("pointing", pointing_jitter(), "lowfs-integrator"),
-    ):
-        result = run(scenario, algorithm)
-        out[f"{stem}_history"] = result.history
-        out[f"{stem}_command"] = result.command
-        for channel, values in result.excess.items():
-            out[f"{stem}_{channel}"] = values
-    return out
-
-
 def _close_bound(key):
     if key == "oracle_matrix_free_command":
         return PeakRtol(CG_COMMAND_RTOL)
     if key.endswith("matrix_free"):
         return PeakRtol(CG_HISTORY_RTOL)
-    return PeakUlps(N_ULPS)
-
-
-def _channel_bound(key):
-    if key.startswith("pointing"):
-        return PeakRtol(POINTING_RTOL)
-    if key.startswith(("ncpa_", "dual_")) and key.endswith(("_sci", "_wfs")):
-        return PeakRtol(CHANNEL_RTOL)
     return PeakUlps(N_ULPS)
 
 
@@ -222,11 +184,4 @@ def test_maintained_residual_matches_stored_references():
         _maintained_residual(),
         PeakUlps(N_ULPS),
         REGEN,
-    )
-
-
-def test_channel_and_pointing_loops_match_stored_references():
-    """Fails if a cross-channel or pointing history changes."""
-    stored_reference(
-        DATA / "channel_loops.npz", None, _channel_loops(), _channel_bound, REGEN
     )

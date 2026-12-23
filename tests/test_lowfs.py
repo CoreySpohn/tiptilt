@@ -1,16 +1,13 @@
-"""Tests for the pickoff low-order sensor and the pointing loop."""
+"""Tests for the pickoff low-order sensor."""
 
 import equinox as eqx
 import jax.numpy as jnp
-import jax.random as jr
 import pytest
-from optixstuff import Detector
 from physicaloptix import OpticalPath, PlaneKind, SampledOptic, Stage
+from scenes import pointing_jitter
 
-from tiptilt.lowfs import lowfs_calibrate, run_pointing_loop
-from tiptilt.maintenance import make_detector
+from tiptilt.lowfs import lowfs_calibrate
 from tiptilt.sensing import zwfs_reconstruct
-from tiptilt.testbed import pointing_jitter, run
 
 pytestmark = pytest.mark.float64_only(reason="low-order wavefront control")
 
@@ -73,69 +70,6 @@ def test_focus_needs_the_defocus_bias():
     assert focus_unbiased < 1e-6 * focus_biased
 
 
-def test_closed_loop_rejects_jitter(scenario):
-    p = scenario.params
-
-    def residual_rms(gain):
-        result = run_pointing_loop(
-            p["system"],
-            p["input_field"],
-            corrector_stage=p["corrector_stage"],
-            drift_stage=p["drift_stage"],
-            sense=p["sense"],
-            science=p["science"],
-            mask=p["mask"],
-            drift_table=p["drift_table"],
-            n_steps=p["n_steps"],
-            gain=gain,
-            regularization=p["regularization"],
-        )
-        return jnp.sqrt(jnp.mean(result["residual_nm"][-2:] ** 2)), result
-
-    open_rms, open_result = residual_rms(0.0)
-    closed_rms, closed_result = residual_rms(p["gain"])
-    assert closed_rms < 0.2 * open_rms
-    assert closed_result["excess"][-1] < 0.3 * open_result["excess"][-1]
-    assert closed_result["residual_nm"].shape == (p["n_steps"], 3)
-
-
-def test_pointing_scenario_through_testbed(scenario):
-    closed = run(scenario, "lowfs-integrator")  # gain None -> scenario gain
-    open_loop = run(scenario, "open-loop")
-    assert closed.metrics.final_contrast < 0.3 * open_loop.metrics.final_contrast
-    assert closed.excess["residual_nm"].shape == (scenario.params["n_steps"], 3)
-
-
-def test_detector_noise_loop_still_suppresses(scenario):
-    p = scenario.params
-    detector = make_detector(
-        wavelength_nm=500.0,
-        flux=1e7,
-        exposure_time=1.0,
-        detector_model=Detector(
-            pixel_scale_arcsec=0.01, shape=(16, 16), read_noise_e_rms=1.0, qe=0.9
-        ),
-    )
-    result = run_pointing_loop(
-        p["system"],
-        p["input_field"],
-        corrector_stage=p["corrector_stage"],
-        drift_stage=p["drift_stage"],
-        sense=p["sense"],
-        science=p["science"],
-        mask=p["mask"],
-        drift_table=p["drift_table"],
-        n_steps=p["n_steps"],
-        gain=p["gain"],
-        regularization=p["regularization"],
-        detector=detector,
-        key=jr.key(7),
-    )
-    open_rms = jnp.sqrt(jnp.mean(p["drift_table"][-2:] ** 2))
-    noisy_rms = jnp.sqrt(jnp.mean(result["residual_nm"][-2:] ** 2))
-    assert noisy_rms < 0.5 * open_rms
-
-
 def _with_stop(system):
     """The system with a plain (non-commandable) stop ahead of the trunk screens."""
     grid = system.split.grid
@@ -147,43 +81,10 @@ def _with_stop(system):
 def test_stage_lookup_error_types(scenario):
     """A missing name is a KeyError and a wrong stage kind is a TypeError."""
     p = scenario.params
-    stopped = _with_stop(p["system"])
     with pytest.raises(TypeError, match="PhaseScreen"):
-        lowfs_calibrate(stopped, p["input_field"], arm="lowfs", stage="stop")
-    loop = dict(
-        corrector_stage=p["corrector_stage"],
-        drift_stage=p["drift_stage"],
-        sense=p["sense"],
-        science=p["science"],
-        mask=p["mask"],
-        drift_table=p["drift_table"],
-        n_steps=2,
-        gain=0.5,
-    )
-    for name in ("corrector_stage", "drift_stage", "sense", "science"):
-        with pytest.raises(KeyError, match="nope"):
-            run_pointing_loop(p["system"], p["input_field"], **{**loop, name: "nope"})
-    with pytest.raises(TypeError, match="PhaseScreen"):
-        run_pointing_loop(stopped, p["input_field"], **{**loop, "drift_stage": "stop"})
-
-
-def test_validation_errors(scenario):
-    p = scenario.params
-    with pytest.raises(KeyError, match="branch"):
-        lowfs_calibrate(p["system"], p["input_field"], arm="nope", stage="fsm")
-    with pytest.raises(KeyError, match="stage"):
-        lowfs_calibrate(p["system"], p["input_field"], arm="lowfs", stage="nope")
-    with pytest.raises(ValueError, match="key"):
-        run_pointing_loop(
-            p["system"],
-            p["input_field"],
-            corrector_stage=p["corrector_stage"],
-            drift_stage=p["drift_stage"],
-            sense=p["sense"],
-            science=p["science"],
-            mask=p["mask"],
-            drift_table=p["drift_table"],
-            n_steps=2,
-            gain=0.5,
-            detector=lambda image, key: image,
+        lowfs_calibrate(
+            _with_stop(p["system"]), p["input_field"], arm="lowfs", stage="stop"
         )
+    for arm, stage in (("nope", "fsm"), ("lowfs", "nope")):
+        with pytest.raises(KeyError, match="nope"):
+            lowfs_calibrate(p["system"], p["input_field"], arm=arm, stage=stage)

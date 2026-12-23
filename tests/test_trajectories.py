@@ -26,7 +26,6 @@ from tiptilt.speckle import (
     compose_trajectories,
     creep_trajectory,
     ou_covariance,
-    ou_innovation_covariance,
     ou_lag_covariance,
     ou_trajectory,
     random_walk_trajectory,
@@ -77,10 +76,6 @@ def test_stationary_ou_preserves_positive_subnormal(compiled, precision):
     np.testing.assert_array_equal(trajectory, np.asarray(noise) * 2.0 ** (power // 2))
 
 
-def _innovation(covariance, clock):
-    return ou_innovation_covariance(covariance, [1.0, 2.0], clock)
-
-
 def _lag(covariance, clock):
     return ou_lag_covariance(covariance, [1.0, 2.0], clock)
 
@@ -95,7 +90,7 @@ def _walk_draw(diffusion, key):
     )
 
 
-@pytest.mark.parametrize("evaluate", [_innovation, _lag, _ou_draw, _walk_draw])
+@pytest.mark.parametrize("evaluate", [_lag, _ou_draw, _walk_draw])
 def test_drift_generators_follow_float32_owner(evaluate):
     """Reject accidental width promotion in values and the whole traced graph.
 
@@ -107,7 +102,7 @@ def test_drift_generators_follow_float32_owner(evaluate):
         owner = jnp.eye(2, dtype=jnp.float32)
         arg = (
             jnp.asarray(0.5, dtype=jnp.float32)
-            if evaluate in (_innovation, _lag)
+            if evaluate is _lag
             else jax.random.key(0)
         )
         assert evaluate(owner, arg).dtype == np.float32
@@ -796,48 +791,11 @@ class TestOUExposureNeff:
         assert below == pytest.approx(above, rel=1e-11)
 
 
-class TestOUInnovationCovariance:
-    """The unpredictable part of a step -- and the process's validity check."""
+class TestOUInnovation:
+    """What a step of a generated trajectory cannot be predicted from."""
 
     COV = jnp.asarray([[4.0, 5.4], [5.4, 9.0]])
     TAU = jnp.asarray([50.0, 500.0])
-
-    def test_equals_sigma_minus_decayed_sigma(self):
-        """Use host double decay and bound seven operations on the sigma scale.
-
-        The two inverse rates, sum, step scaling, exponential, covariance
-        product and storage can each round. Using sigma covers cancellation.
-        """
-        step = 120.0
-        sigma = np.asarray(ou_covariance(self.COV, self.TAU))
-        decay = np.exp(-step / np.asarray(self.TAU, dtype=np.float64))
-        expected = sigma - np.diag(decay) @ sigma @ np.diag(decay)
-        got = np.asarray(ou_innovation_covariance(self.COV, self.TAU, step))
-        bound = roundoff(abs(sigma), n_ops=7, dtype=got.dtype)
-        assert np.all(abs(got - expected) <= bound)
-
-    def test_a_vanishing_step_predicts_everything(self):
-        got = np.asarray(ou_innovation_covariance(self.COV, self.TAU, 0.0))
-        np.testing.assert_allclose(got, 0.0, atol=1e-14)
-
-    def test_a_long_step_predicts_nothing(self):
-        got = np.asarray(ou_innovation_covariance(self.COV, self.TAU, 1e6))
-        np.testing.assert_allclose(
-            got, np.asarray(ou_covariance(self.COV, self.TAU)), rtol=1e-12
-        )
-
-    def test_is_positive_semidefinite_for_random_processes(self):
-        """The validity condition, now checkable through the public API."""
-        rng = np.random.default_rng(1)
-        for _ in range(200):
-            n_modes = int(rng.integers(2, 6))
-            a = rng.standard_normal((n_modes, n_modes))
-            covariance = jnp.asarray(a @ a.T)
-            tau = jnp.asarray(10.0 ** rng.uniform(0.0, 4.0, size=n_modes))
-            step = float(10.0 ** rng.uniform(-1.0, 3.0))
-            innovation = np.asarray(ou_innovation_covariance(covariance, tau, step))
-            floor = -1e-12 * float(np.abs(np.asarray(covariance)).max())
-            assert np.linalg.eigvalsh(innovation).min() >= floor
 
     def test_matches_the_realized_innovation(self):
         """What a generated trajectory actually leaves unexplained after
@@ -850,7 +808,9 @@ class TestOUInnovationCovariance:
         )
         decay = np.exp(-step / np.asarray(self.TAU))
         residual = traj[:, 1, :] - decay * traj[:, 0, :]
-        expected = np.asarray(ou_innovation_covariance(self.COV, self.TAU, step))
+        sigma = np.asarray(ou_covariance(self.COV, self.TAU))
+        forward = np.diag(np.exp(-step / np.asarray(self.TAU)))
+        expected = sigma - forward @ sigma @ forward
         np.testing.assert_allclose(np.cov(residual.T), expected, rtol=0.06)
 
     def test_the_residual_is_uncorrelated_with_the_past(self):
