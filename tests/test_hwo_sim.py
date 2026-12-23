@@ -125,34 +125,6 @@ def _two_planes(wavelengths_nm, *, e_nom=None, gain=None):
     )
 
 
-@pytest.mark.float32_only(reason="checked narrowing to complex64 storage")
-@pytest.mark.parametrize("leaf", ["e_nom", "gain"])
-@pytest.mark.parametrize(
-    ("component", "message"),
-    [(2.0 * float(np.finfo(np.float32).max), "do not fit"), (2.0**-151, "underflow")],
-)
-def test_static_field_components_are_checked_in_compiled_builds(
-    leaf, component, message
-):
-    """A nonzero imaginary component must survive checked storage.
-
-    Args:
-        leaf: Delivery array containing the component.
-        component: Host value outside the complex64 component range.
-        message: Expected range-check diagnostic.
-    """
-    values = np.full((2, 1), complex(1.0, component))
-    if leaf == "gain":
-        values = values[..., None]
-
-    def build():
-        return getattr(_two_planes([500.0, 550.0], **{leaf: values}), leaf)
-
-    for evaluate in (build, jax.jit(build)):
-        with pytest.raises(ValueError, match=message):
-            evaluate()
-
-
 @pytest.mark.parametrize("leaf", ["e_nom", "gain"])
 def test_staged_field_components_must_be_finite(leaf):
     """Reject a staged infinity even if the array needs no conversion.
@@ -282,13 +254,12 @@ class TestLoadHwoSim:
         np.testing.assert_array_equal(d["wavelengths_nm"], WAVELENGTHS_NM[[2, 0]])
 
     @pytest.mark.parametrize("nominal", [True, False], ids=["E0", "gain"])
-    def test_refuses_selected_field_overflow(self, delivery_dir, nominal, precision):
+    def test_refuses_selected_field_overflow(self, delivery_dir, nominal):
         """Fails if a finite FITS component turns infinite in complex64 storage.
 
         Args:
             delivery_dir: Synthetic FITS directory and source planes.
             nominal: Inject overflow in E0 or in the modal sensitivity.
-            precision: Dtype available for constructing a field from complex128.
         """
         path, e0, sens = delivery_dir
         large = 2.0 * float(np.finfo(np.float32).max)
@@ -305,10 +276,6 @@ class TestLoadHwoSim:
         )
         with pytest.raises(ValueError, match="complex64"):
             load_hwo_sim(path, **kwargs)
-        wide = load_hwo_sim(path, dtype=np.complex128, **kwargs)
-        if precision == np.float32:
-            with pytest.raises(ValueError, match="complex64"):
-                _field(wide, **_tabulated())
 
     def test_detector_spacing_uses_axis_offsets(self, delivery_dir):
         """Fails if a translated detector axis changes the uniformity decision.

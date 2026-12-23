@@ -1,6 +1,5 @@
 """Tests for cross-channel (sense-one, correct-another) wavefront control."""
 
-import equinox as eqx
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -15,7 +14,6 @@ from physicaloptix import (
     OpticalSystem,
     PhaseScreen,
     PlaneKind,
-    SampledOptic,
     Stage,
     linearize_shared,
 )
@@ -23,7 +21,6 @@ from physicaloptix import (
 from tiptilt.multichannel import (
     FeedForwardController,
     MultiChannelModel,
-    run_multichannel,
     shared_dm_command,
 )
 
@@ -113,179 +110,6 @@ class TestSharedDmCommand:
         np.testing.assert_allclose(
             np.asarray(command), -np.asarray(eps_true), rtol=1e-8
         )
-
-
-def _run_kwargs(masks, **overrides):
-    kwargs = dict(
-        shared_dm_stage="shared_dm",
-        drift_stage="drift",
-        sense=("wfs",),
-        masks=masks,
-        wavelength_nm=WL,
-        drift_table=jnp.zeros((2, 4)),
-        n_steps=2,
-        gain=1.0,
-        regularization=1e-10,
-    )
-    kwargs.update(overrides)
-    return kwargs
-
-
-def _with_stop(system):
-    """The system with a plain (non-commandable) stop ahead of the trunk screens."""
-    grid = PixelGrid.pupil(NPIX)
-    stop = SampledOptic(jnp.ones((NPIX, NPIX)), grid, PlaneKind.PUPIL)
-    trunk = OpticalPath(stages=(Stage("stop", stop), *system.trunk.stages))
-    return eqx.tree_at(lambda s: s.trunk, system, trunk)
-
-
-class TestStageLookupErrors:
-    """A missing name is a KeyError and a wrong stage kind a TypeError."""
-
-    def test_unknown_trunk_stage_raises_key_error(self):
-        system, field, masks = _system()
-        with pytest.raises(KeyError, match="nope"):
-            run_multichannel(system, field, **_run_kwargs(masks, drift_stage="nope"))
-        with pytest.raises(KeyError, match="nope"):
-            run_multichannel(
-                system, field, **_run_kwargs(masks, shared_dm_stage="nope")
-            )
-
-    def test_unknown_local_branch_or_stage_raises_key_error(self):
-        system, field, masks = _system()
-        table = jnp.zeros((2, 2))
-        with pytest.raises(KeyError, match="nope"):
-            run_multichannel(
-                system,
-                field,
-                **_run_kwargs(masks, local_drift={"wfs": ("nope", table)}),
-            )
-        with pytest.raises(KeyError, match="nope"):
-            run_multichannel(
-                system,
-                field,
-                **_run_kwargs(masks, local_drift={"nope": ("wfs_ncpa", table)}),
-            )
-
-    def test_non_phase_screen_stage_raises_type_error(self):
-        system, field, masks = _system()
-        system = _with_stop(system)
-        with pytest.raises(TypeError, match="PhaseScreen"):
-            run_multichannel(system, field, **_run_kwargs(masks, drift_stage="stop"))
-
-
-class TestRunMultichannel:
-    @pytest.mark.slow
-    def test_feedforward_rejects_shared_drift_in_both_arms(self):
-        """Sense on the WFS arm, correct the shared DM: BOTH arms hold, and
-        the science arm floors at its private-NCPA differential."""
-        system, field, masks = _system(sci_ncpa_nm=2.0)
-        n_steps = 8
-        drift = _ramp(n_steps, 4)
-        result = run_multichannel(
-            system,
-            field,
-            shared_dm_stage="shared_dm",
-            drift_stage="drift",
-            sense=("wfs",),
-            masks=masks,
-            wavelength_nm=WL,
-            drift_table=drift,
-            n_steps=n_steps,
-            gain=1.0,
-            regularization=1e-10,
-        )
-        open_loop = run_multichannel(
-            system,
-            field,
-            shared_dm_stage="shared_dm",
-            drift_stage="drift",
-            sense=("wfs",),
-            masks=masks,
-            wavelength_nm=WL,
-            drift_table=drift,
-            n_steps=n_steps,
-            gain=0.0,
-            regularization=1e-10,
-        )
-        held = result["excess"]["sci"]
-        lost = open_loop["excess"]["sci"]
-        assert float(lost[-1]) > 10.0 * float(lost[0])
-        assert float(held[-1]) < 0.1 * float(lost[-1])
-        # The WFS arm is corrected by the SAME shared command (common mode).
-        assert float(result["excess"]["wfs"][-1]) < 0.1 * float(
-            open_loop["excess"]["wfs"][-1]
-        )
-        # The loop cannot dig below the static (NCPA + wings) floor: the
-        # absolute contrast stays at the reference level, never below.
-        assert float(result["history"]["sci"][-1]) >= 0.8 * float(
-            result["history"]["sci"][0]
-        )
-
-    @pytest.mark.slow
-    def test_wfs_private_drift_aliases_into_science(self):
-        """Drift in the SENSING arm's private modes is misread as shared and
-        INJECTED into the science arm -- the classic aliasing failure."""
-        system, field, masks = _system()
-        n_steps = 8
-        no_shared_drift = jnp.zeros((n_steps, 4))
-        wfs_private_drift = _ramp(n_steps, 2, scale_nm=0.5)
-        kwargs = dict(
-            shared_dm_stage="shared_dm",
-            drift_stage="drift",
-            sense=("wfs",),
-            masks=masks,
-            wavelength_nm=WL,
-            drift_table=no_shared_drift,
-            n_steps=n_steps,
-            regularization=1e-10,
-            local_drift={"wfs": ("wfs_ncpa", wfs_private_drift)},
-        )
-        aliased = run_multichannel(system, field, gain=1.0, **kwargs)
-        untouched = run_multichannel(system, field, gain=0.0, **kwargs)
-        # With no shared drift the science arm should have stayed clean; the
-        # feed-forward loop actively injects the sensor arm's private error.
-        assert float(aliased["excess"]["sci"][-1]) > 5.0 * float(
-            untouched["excess"]["sci"][-1] + 1e-16
-        )
-
-    @pytest.mark.slow
-    def test_dual_science_common_mode_with_two_sense_arms(self):
-        """Both arms sense; the equal-weight joint solve corrects the shared
-        drift for both."""
-        system, field, masks = _system()
-        n_steps = 6
-        drift = _ramp(n_steps, 4)
-        result = run_multichannel(
-            system,
-            field,
-            shared_dm_stage="shared_dm",
-            drift_stage="drift",
-            sense=("sci", "wfs"),
-            masks=masks,
-            wavelength_nm=WL,
-            drift_table=drift,
-            n_steps=n_steps,
-            gain=1.0,
-            regularization=1e-10,
-        )
-        open_loop = run_multichannel(
-            system,
-            field,
-            shared_dm_stage="shared_dm",
-            drift_stage="drift",
-            sense=("sci", "wfs"),
-            masks=masks,
-            wavelength_nm=WL,
-            drift_table=drift,
-            n_steps=n_steps,
-            gain=0.0,
-            regularization=1e-10,
-        )
-        for name in ("sci", "wfs"):
-            assert float(result["excess"][name][-1]) < 0.1 * float(
-                open_loop["excess"][name][-1]
-            )
 
 
 def _arm_model(*blocks):

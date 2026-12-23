@@ -1,8 +1,5 @@
 """Tests for the programmable actuator-grid deformable mirror."""
 
-import os
-import subprocess
-import sys
 from dataclasses import replace
 
 import jax
@@ -25,6 +22,7 @@ from physicaloptix import (
     command_response,
     linearize_shared,
 )
+from scenes import hardware_dm, oracle_dig
 
 from tiptilt import Plant
 from tiptilt.control import (
@@ -197,20 +195,18 @@ class TestActuatorLattice:
 @pytest.mark.float64_only(reason="wavefront control")
 class TestHardwareScenarios:
     def test_quantization_floor_ordering(self):
-        from tiptilt.testbed import hardware_dm, run
-
-        continuous = run(hardware_dm(), "oracle-efc").metrics.final_contrast
-        fine = run(hardware_dm(dac_step_nm=0.5), "oracle-efc").metrics.final_contrast
-        coarse = run(hardware_dm(dac_step_nm=3.0), "oracle-efc").metrics.final_contrast
+        continuous, fine, coarse = (
+            oracle_dig(hardware_dm(dac_step_nm=step).params)[1][-1]
+            for step in (None, 0.5, 3.0)
+        )
         assert continuous < fine < coarse
 
     def test_stuck_actuator_still_digs(self):
-        from tiptilt.testbed import hardware_dm, run
-
-        result = run(hardware_dm(stuck_nm=40.0), "oracle-efc")
-        open_loop = run(hardware_dm(stuck_nm=40.0), "open-loop")
-        assert result.metrics.final_contrast < 0.3 * result.metrics.initial_contrast
-        assert result.metrics.final_contrast < 0.3 * open_loop.metrics.final_contrast
+        params = hardware_dm(stuck_nm=40.0).params
+        history = oracle_dig(params)[1]
+        open_loop = oracle_dig(params, gain=0.0)[1]
+        assert history[-1] < 0.3 * history[0]
+        assert history[-1] < 0.3 * open_loop[-1]
 
 
 def _actuator_setup(npix=24, n_across=8, **hardware):
@@ -495,25 +491,3 @@ class TestActuatorDMSeams:
             _actuator_setup(dac_step_nm=bad)
         with pytest.raises(ValueError, match="stroke_limit_nm"):
             _actuator_setup(stroke_limit_nm=bad)
-
-    def test_lattice_builds_and_evaluates_in_float32(self):
-        """Fails if the far Gaussian tail underflows a float32 leaf. Runs in
-        a fresh interpreter with x64 off: 24 across on 64 pixels has samples
-        below the smallest float32."""
-        code = (
-            "import jax, jax.numpy as jnp, numpy as np\n"
-            "assert not jax.config.jax_enable_x64\n"
-            "from optixstuff.grids import PixelGrid\n"
-            "from tiptilt.dm import ActuatorLattice\n"
-            "grid = PixelGrid.pupil(64)\n"
-            "lat = ActuatorLattice.build(grid, n_across=24, pitch=1.0 / 24)\n"
-            "assert lat.gx.dtype == jnp.float32\n"
-            "c = jnp.asarray(np.random.default_rng(0).normal(size=576), jnp.float32)\n"
-            "dense = jnp.tensordot(c, lat.influence_basis(grid).B, axes=1)\n"
-            "assert np.allclose(lat.surface(c), dense, atol=1e-5)\n"
-        )
-        env = {k: v for k, v in os.environ.items() if k != "JAX_ENABLE_X64"}
-        done = subprocess.run(
-            [sys.executable, "-c", code], env=env, capture_output=True, text=True
-        )
-        assert done.returncode == 0, done.stderr

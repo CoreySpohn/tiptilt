@@ -44,8 +44,7 @@ the mode basis, and the residual interface.
   and an `optixstuff` `StarField` about the optics, and it hands on the commands and the drift
   that a joint fit of the frames needs. See below.
 - **Aberration sources** (`speckle`, `turbulence`): a stationary
-  spectrally-factorized drift field, a tabulated replay field, correlated
-  multi-channel realizations, and von Karman / frozen-flow screens. Trajectory
+  spectrally-factorized drift field, a tabulated replay field, and von Karman / frozen-flow screens. Trajectory
   builders fill the replay field: an exact per-mode Ornstein-Uhlenbeck process
   (autocorrelation `exp(-lag/tau)` at every lag and every step size, which the
   spectral synthesis only approximates over a few decorrelation times), plus
@@ -59,30 +58,19 @@ the mode basis, and the residual interface.
   pixel list), and `HwoSimSpeckleField` evaluates it as a speckle field with a
   sinusoid or tabulated drift.
 - **Sensing** (`sensing`): pairwise probe estimation, Zernike wavefront
-  sensor calibration and reconstruction, and Kalman field estimators behind
+  sensor reconstruction, and Kalman field estimators behind
   a common `AbstractEstimator` seam.
 - **Pointing** (`lowfs`): `lowfs_calibrate` builds the response matrix of a
-  defocused low-order sensor on a forked pickoff arm, and `run_pointing_loop`
-  closes an integrator on the reconstructed coefficients to hold the beam
-  against line-of-sight jitter (the `pointing_jitter` testbed scenario).
+  defocused low-order sensor on a forked pickoff arm.
 - **Control** (`control`): electric-field conjugation, stroke minimization,
   and a predictive law behind a common `AbstractController` seam, with
   `close_dark_hole` as the driver.
 - **Operations** (`maintenance`, `multichannel`): dark-hole maintenance
-  under injected drift with honest model/truth separation, and cross-channel
-  feed-forward on a shared deformable mirror.
+  under injected drift with honest model/truth separation, and the cross-channel
+  feed-forward law of a shared deformable mirror.
 - **Hardware** (`dm`): a programmable actuator-grid deformable mirror
   (Gaussian influence functions, per-actuator stroke limits) whose command
   vector is actuator-space, the language published control algorithms speak.
-- **Benchmarking** (`testbed`): an algorithm registry, scenario builders
-  (dig from cold, hold against drift, NCPA-limited, dual-channel), metrics,
-  and `run`/`sweep` drivers. Custom laws plug in by implementing one method;
-  see `examples/custom_controller.py`. A registration in `ALGORITHMS` may carry
-  a `regimes` tuple naming the regimes (`"dig"`, `"maintain"`, `"multichannel"`,
-  `"pointing"`) whose runner honors its estimator and controller. Without the
-  key it is dig only, and running it on another regime raises `ValueError`; a
-  value that is not a tuple of those names also raises `ValueError`.
-
 The mode-basis constructors it builds on (`zernike_basis`,
 `segment_ptt_basis`, `fourier_dm_basis`) live in `physicaloptix`.
 
@@ -215,4 +203,3 @@ rates = cp.expected(scene, observatory, exposure, sampling=sampling)
 
 - `src/tiptilt/` -- the package.
 - `tests/` -- the test suite (pytest, CPU/x64-pinned like `physicaloptix`).
-- `examples/` -- worked examples (bring-your-own control algorithm).
