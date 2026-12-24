@@ -1,5 +1,8 @@
 """A dark hole sensed and held on frames of the camera, with a planet in them."""
 
+import os
+import subprocess
+import sys
 from dataclasses import replace
 
 import equinox as eqx
@@ -15,6 +18,7 @@ from coronagraphoto.observation import COMPONENTS, collect
 from coronagraphoto.observatory import Instrument, Observatory, Telescope
 from coronagraphoto.visit import Shared, law, settled
 from hwoutils.conversions import lambda_d_to_arcsec
+from hwoutils.files import difference, load, save
 from hwoutils.status import INVALID_VARIANCE, NONFINITE, REJECTED
 from optixstuff import FramePlan, Pointing
 from optixstuff.grids import Frame as Lod
@@ -645,6 +649,48 @@ def test_a_step_has_derivatives(world):
     wanted = [(left(step) - left(-step)) / 2e-4 for step in steps]
     np.testing.assert_allclose(slope, wanted, rtol=1e-4)
     assert np.all(np.abs(slope) > 1e-3 * left(jnp.zeros(3)))
+
+
+_STEP_OF_A_FILE = """
+import sys
+import jax.numpy as jnp
+from hwoutils.files import load, save
+loop, ahead, commands, data = load(sys.argv[1])
+words = jnp.zeros(data.shape, int)
+read = loop.star.at(loop.held), loop.sense(ahead, commands, data, words)
+save(sys.argv[2], (loop, read))
+"""
+
+
+@pytest.mark.medium(reason="starts a second interpreter")
+def test_a_file_holds_the_loop(world, tmp_path):
+    """Fails if a loop cannot be written, or another process reads another one.
+
+    Its star's field is laid on the camera, not taken from a table. The other process
+    has to make the same field and believe the same after one step.
+    """
+    names = DM + DRIFT
+    nm = jnp.zeros(len(names))
+    star = StarField.linearize(star_field(world.ready, names), names, nm)
+    loop = replace(world.loop, star=star)
+    belief = loop.drift.stationary().select(loop.drift.states)
+    ahead = loop.predict(belief, [GAP_S, GAP_S])
+    commands = loop.control(ahead, world.dithers_nm[0])
+    data = jnp.full((2, *loop.hole.shape), 5.0)
+    save(tmp_path / "loop.fit", (loop, ahead, commands, data))
+    x64 = str(int(jax.config.jax_enable_x64))
+    subprocess.run(
+        [sys.executable, "-c", _STEP_OF_A_FILE, "loop.fit", "read.fit"],
+        cwd=tmp_path,
+        env=os.environ | {"JAX_ENABLE_X64": x64},
+        check=True,
+        timeout=300,
+    )
+    other, read = load(tmp_path / "read.fit")
+    assert difference(loop, other) is None
+    words = jnp.zeros(data.shape, int)
+    here = loop.star.at(loop.held), loop.sense(ahead, commands, data, words)
+    assert difference(read, here) is None
 
 
 def _small(tau_s=2e4, settle_s=None):

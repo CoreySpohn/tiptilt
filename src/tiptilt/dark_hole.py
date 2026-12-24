@@ -73,6 +73,7 @@ def conjugate(
         Coefficients in nm in the order of ``names``.
     """
     rows, still = star.places(names), jnp.zeros(len(star.names))
+    slope = star.linear_map()
     ridge, least = as_float_leaf(ridge), jnp.min(as_float_leaf(weights))
     ridge = eqx.error_if(
         ridge,
@@ -81,7 +82,7 @@ def conjugate(
     )
 
     def push(command):
-        change = star.slope(still.at[rows].set(command, unique_indices=True))
+        change = slope(still.at[rows].set(command, unique_indices=True))
         return change.real, change.imag
 
     pull = jax.linear_transpose(push, jnp.zeros(len(rows)))
@@ -276,11 +277,12 @@ class DarkHoleLoop(eqx.Module):
         per second and nm squared. The pixels of the ``hole`` count alike in the gain,
         and the others not at all.
         """
+        linear = star.held()
 
         def one(field):
-            return conjugate(star, field, held.names, ridge, hole)
+            return conjugate(linear, field, held.names, ridge, hole)
 
-        gain = jax.lax.map(one, star.answers(drift.names)).T
+        gain = jax.lax.map(one, linear.answers(drift.names)).T
         return cls(star, drift, held, gain, hole, frame_s, gap_s, noise_e2, passes)
 
     def predict(self, belief: Gaussian, gaps_s) -> Gaussian:
@@ -385,13 +387,15 @@ class DarkHoleLoop(eqx.Module):
         """
         states = self.drift.states
         count = len(states)
+        # The linear map is laid once for all steps.
+        loop = replace(self, star=self.star.held())
 
         def step(carry, item):
             truth, belief = carry
             dithers, key, first_s = item
             gaps_s = [first_s, *[self.gap_s] * (len(dithers) - 1)]
-            ahead = self.predict(belief, gaps_s)
-            commands = self.control(ahead, dithers)
+            ahead = loop.predict(belief, gaps_s)
+            commands = loop.control(ahead, dithers)
 
             def one(truth, item):
                 command, key = item
@@ -399,7 +403,7 @@ class DarkHoleLoop(eqx.Module):
 
             keys = jax.random.split(key, len(dithers))
             truth, frames = jax.lax.scan(one, truth, (commands, keys))
-            after, status = self.sense(ahead, commands, frames.data, frames.status)
+            after, status = loop.sense(ahead, commands, frames.data, frames.status)
             windows = [
                 after.select([f"{k}:{state}" for state in states])
                 for k in range(len(dithers))
