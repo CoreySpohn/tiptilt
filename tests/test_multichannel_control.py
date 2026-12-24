@@ -1,5 +1,7 @@
 """Tests for cross-channel (sense-one, correct-another) wavefront control."""
 
+from types import SimpleNamespace
+
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -211,3 +213,19 @@ class TestFeedForwardController:
         np.testing.assert_allclose(
             np.asarray(delta), -0.5 * np.asarray(eps_true), rtol=1e-6
         )
+
+
+@pytest.mark.parametrize("weighted", [False, True])
+def test_dependent_shared_modes(weighted):
+    """Minimum norm splits the correction equally between identical columns."""
+    model = SimpleNamespace(g_block=lambda _: jnp.ones((1, 2), complex))
+    if weighted:
+        law = FeedForwardController.build(
+            model, sense=("a", "b"), gain=1.0, regularization=0.0, weights=[3.0, 1.0]
+        )
+        delta = law.command_delta(jnp.array([1.0 + 0j, 5.0 + 0j]))[1]
+    else:
+        delta = shared_dm_command(
+            model, "a", jnp.array([2.0 + 0j]), regularization=0.0
+        )[0]
+    np.testing.assert_allclose(delta, [-1.0, -1.0], rtol=1e-12)

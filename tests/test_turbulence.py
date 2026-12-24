@@ -3,6 +3,7 @@
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
 from tiptilt.turbulence import frozen_flow_sequence, von_karman_screen
 
@@ -59,10 +60,10 @@ class TestVonKarmanScreen:
 
 
 class TestFrozenFlow:
-    def test_sequence_shape_and_frozen_flow_shift(self):
+    @pytest.mark.parametrize("shift", [3, -3])
+    def test_sequence_shape_and_frozen_flow_shift(self, shift):
         """Frozen flow translates one screen: frame k+1 is frame k shifted by the
         wind, so the overlapping region matches."""
-        shift = 3
         seq = frozen_flow_sequence(
             jax.random.PRNGKey(3),
             npix=64,
@@ -73,6 +74,21 @@ class TestFrozenFlow:
             shift_px=shift,
         )
         assert seq.shape == (5, 64, 64)
-        a = np.asarray(seq[0])[:, shift:]
-        b = np.asarray(seq[1])[:, :-shift]
+        a, b = np.asarray(seq[:2])
+        a, b = (
+            (a[:, :-shift], b[:, shift:])
+            if shift > 0
+            else (a[:, -shift:], b[:, :shift])
+        )
         np.testing.assert_allclose(a, b, atol=1e-9)  # frame 1 = frame 0 shifted
+
+
+def test_kolmogorov_slope():
+    """For fixed noise the amplitude scales as r0 to the power -5/6."""
+
+    def sample(r):
+        return von_karman_screen(jax.random.PRNGKey(10), 8, 0.1, r, 550.0)[1, 1]
+
+    np.testing.assert_allclose(
+        jax.grad(sample)(0.2), -5 * sample(0.2) / (6 * 0.2), rtol=2e-5
+    )

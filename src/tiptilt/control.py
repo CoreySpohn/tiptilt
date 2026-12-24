@@ -389,7 +389,7 @@ class StrokeMinController(AbstractController):
     Tikhonov weight, pick per step the LARGEST multiplier (least stroke)
     whose predicted linear residual still meets ``target_contrast``, falling
     back to the deepest available correction when the target is out of
-    reach. Stateless.
+    reach. A field that meets the target already gets no command. Stateless.
 
     Attributes:
         response: Stacked real Jacobian rows ``[Re g_dz; Im g_dz]``.
@@ -398,7 +398,8 @@ class StrokeMinController(AbstractController):
         mu_grid: Candidate multipliers, ascending.
         target_contrast: Target in units of ``DarkZoneModel.contrast``, the
             pixel-weighted mean intensity (plain pixel mean for uniform weights).
-        gain: Step gain on the chosen delta.
+        gain: Fraction of the chosen step that is applied. The prediction is for
+            the whole step, so below one a loop reaches the target in several.
     """
 
     response: Array = eqx.field(converter=as_float_leaf)
@@ -471,7 +472,9 @@ class StrokeMinController(AbstractController):
         )
         deepest = jnp.argmin(contrasts)
         chosen = jnp.where(jnp.any(feasible), least_stroke, deepest)
-        return self, self.gain * deltas[chosen]
+        # A field that meets the target needs no command, and no multiplier gives zero.
+        met = self.model.weighted_contrast(residual) <= self.target_contrast
+        return self, jnp.where(met, 0.0, self.gain * deltas[chosen])
 
 
 class MatrixFreeEFCController(AbstractController):
@@ -505,7 +508,8 @@ class MatrixFreeEFCController(AbstractController):
         command: The stacked command the controller is linearized at.
         gain: Loop gain (a differentiable leaf).
         regularization: Positive Tikhonov term.
-        max_iterations: Conjugate-gradient iteration cap per solve.
+        max_iterations: Conjugate-gradient iteration cap per solve. A solve that
+            stops there gives a smaller correction and not a wrong one.
         tol: Conjugate-gradient relative tolerance.
     """
 

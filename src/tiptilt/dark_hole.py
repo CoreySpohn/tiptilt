@@ -151,7 +151,8 @@ def sense_field(
         The star's field with the new values, their ``error`` and the names of the
         exposures. The error has a row for each pixel, so sense no more pixels than the
         hole has. Then the reason why a pixel was refused, or 0, shape ``(ny, nx)``. A
-        refused pixel stays as it was in ``star``, with ``sd`` for its error.
+        refused pixel stays as it was in ``star``, and its error is ``sqrt(2) * sd``,
+        that of both parts together.
     """
     require_float64("sense_field", data, variance, probes)
     shape = data.shape[1:]

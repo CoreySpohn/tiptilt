@@ -22,6 +22,7 @@ import equinox as eqx
 import jax.numpy as jnp
 import numpy as np
 from hwoutils.leaves import as_complex_leaf, as_float_leaf
+from hwoutils.linalg import pinv
 from hwoutils.precision import require_float64
 from jaxtyping import Array
 
@@ -114,7 +115,8 @@ def shared_dm_command(model, sense, e_hat, *, regularization, gain=1.0):
     h = jnp.concatenate([jnp.real(g), jnp.imag(g)], axis=0)  # (2n, m)
     z = jnp.concatenate([jnp.real(e_hat), jnp.imag(e_hat)])
     gram = h.T @ h + regularization * jnp.eye(h.shape[1])
-    eps_hat = jnp.linalg.solve(gram, h.T @ z)
+    # The least coefficients, where the arm cannot tell modes apart.
+    eps_hat = pinv(gram, hermitian=True) @ (h.T @ z)
     return -gain * eps_hat, eps_hat
 
 
@@ -178,7 +180,8 @@ class FeedForwardController(AbstractController):
         pixel_weights = np.repeat(weights, [block.shape[0] for block in blocks])
         ht_w = h.T * jnp.tile(jnp.asarray(pixel_weights), 2)
         gram = ht_w @ h + regularization * jnp.eye(h.shape[1])
-        solve_matrix = jnp.linalg.solve(gram, ht_w)
+        # The least coefficients, where the arms cannot tell modes apart.
+        solve_matrix = pinv(gram, hermitian=True) @ ht_w
         return cls(solve_matrix=solve_matrix, gain=gain)
 
     def command_delta(self, estimate):

@@ -476,12 +476,9 @@ def creep_trajectory(rates_nm_per_s, *, times_s, key=None, rate_shape=None):
     With ``rate_shape`` the per-mode rate is drawn from a gamma distribution
     of that shape scaled to the requested mean, which keeps the sign of
     ``rates_nm_per_s`` in EVERY realization: the creep is one-sided, and the
-    resulting coefficient marginal is skewed by ``2 / sqrt(rate_shape)``
-    rather than Gaussian. That is the knob for the modal-skewness row of the
-    speckle-statistics ledger, where the heterodyne variance term responds
-    linearly to modal skewness and a symmetric process cannot probe it. Large
-    ``rate_shape`` recovers the deterministic ramp. Rates are drawn
-    independently per mode.
+    coefficients are skewed by ``2 / sqrt(rate_shape)`` in its direction
+    rather than Gaussian. Large ``rate_shape`` recovers the deterministic ramp.
+    Rates are drawn independently per mode.
 
     Args:
         rates_nm_per_s: Per-mode creep rate in nm/s, shape ``(m,)``. Its sign

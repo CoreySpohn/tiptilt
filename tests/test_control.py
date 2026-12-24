@@ -529,3 +529,12 @@ class TestPixelWeights:
             pixel_weights=soft,
         )
         assert float(history[-1]) < float(history[0])
+
+
+def test_feasible_field_needs_no_stroke():
+    """Zero motion is optimal for a field already below the bound."""
+    path, field, mask = _setup()
+    model = DarkZoneModel.build(path, 0, mask, jacobian_field=field)
+    law = StrokeMinController.build(model, target_contrast=1.0)
+    estimate = jnp.full((int(mask.sum()),), 0.01 + 0.02j)
+    np.testing.assert_array_equal(law.command_delta(estimate)[1], 0.0)

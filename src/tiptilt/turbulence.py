@@ -26,15 +26,17 @@ def _phase_screen(key, npix, dx_m, r0_m, l0_m):
     fx, fy = jnp.meshgrid(f, f)
     f_squared = fx**2 + fy**2
     outer = 0.0 if l0_m is None else (1.0 / l0_m) ** 2
-    psd = 0.023 * r0_m ** (-5.0 / 3.0) * (f_squared + outer) ** (-11.0 / 6.0)
-    psd = psd.at[0, 0].set(0.0)  # remove piston (the DC/infinite-scale mode)
+    # The zero frequency is piston. It is taken out of the amplitude below, and 1 here
+    # keeps the slope finite.
+    f_squared = (f_squared + outer).at[0, 0].set(1.0)
+    psd = 0.023 * r0_m ** (-5.0 / 3.0) * f_squared ** (-11.0 / 6.0)
     cell = 1.0 / (npix * dx_m)  # frequency-grid spacing
     key_re, key_im = jax.random.split(key)
     noise = jax.random.normal(key_re, (npix, npix)) + 1j * jax.random.normal(
         key_im, (npix, npix)
     )
     # var of the screen below = sum(psd) * cell^2, the PSD integral (exact).
-    spectrum = noise * jnp.sqrt(psd) * cell
+    spectrum = noise * jnp.sqrt(psd).at[0, 0].set(0.0) * cell
     phase = jnp.real(jnp.fft.ifft2(spectrum)) * npix**2
     return phase - jnp.mean(phase)
 
@@ -72,16 +74,17 @@ def frozen_flow_sequence(
         r0_m: Fried parameter (meters) at ``wavelength_nm``.
         wavelength_nm: Wavelength the ``r0`` is measured at.
         n_frames: Number of frames.
-        shift_px: Wind translation per frame, in pixels.
+        shift_px: Wind translation per frame in pixels, positive to the right.
         l0_m: Outer scale (meters); ``None`` is pure Kolmogorov.
 
     Returns:
         An ``(n_frames, npix, npix)`` OPD sequence in nanometers.
     """
-    span = npix + (n_frames - 1) * shift_px
+    span = npix + (n_frames - 1) * abs(shift_px)
     screen = _phase_screen(key, span, dx_m, r0_m, l0_m) * (
         wavelength_nm / (2.0 * jnp.pi)
     )
-    return jnp.stack(
-        [screen[:npix, k * shift_px : k * shift_px + npix] for k in range(n_frames)]
-    )
+    # A pattern that moves to the right is read ever farther to the left.
+    first = (n_frames - 1) * max(shift_px, 0)
+    starts = [first - k * shift_px for k in range(n_frames)]
+    return jnp.stack([screen[:npix, start : start + npix] for start in starts])

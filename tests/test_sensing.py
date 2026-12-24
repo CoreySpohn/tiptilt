@@ -21,6 +21,7 @@ from tiptilt.sensing import (
     KalmanFieldEstimator,
     pairwise_estimate,
     probe_set,
+    zwfs_reconstruct,
 )
 
 pytestmark = pytest.mark.float64_only(reason="wavefront sensing for control")
@@ -183,3 +184,19 @@ def _model(path, mask, design_field):
     return DarkZoneModel.build(
         path, 0, mask, jacobian_field=design_field, materialize_jacobian=False
     )
+
+
+def test_exact_null_observation():
+    """A noiseless null probe carries no information."""
+    prior = KalmanFieldEstimator.init(
+        1, initial_variance=1.0, process_noise=0.0, measurement_noise=0.0
+    )
+    after = prior.update(jnp.zeros(1, complex), jnp.zeros(1))
+    np.testing.assert_array_equal(after.state, prior.state)
+    np.testing.assert_array_equal(after.covariance, prior.covariance)
+
+
+def test_minimum_norm_wavefront():
+    """A measured sum of two equal columns splits equally."""
+    got = zwfs_reconstruct(jnp.array([2.0]), jnp.zeros(1), jnp.ones((1, 2)))
+    np.testing.assert_allclose(got, [1.0, 1.0], rtol=1e-12)

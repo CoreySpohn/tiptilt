@@ -483,3 +483,11 @@ class TestActuatorDMSeams:
             _actuator_setup(dac_step_nm=bad)
         with pytest.raises(ValueError, match="stroke_limit_nm"):
             _actuator_setup(stroke_limit_nm=bad)
+
+
+def test_rectangular_influence_grid():
+    """The factorized surface and dense basis both sample five rows by seven columns."""
+    grid = PixelGrid.regular((5, 7), 0.1, "pupil_diameter")
+    lattice = ActuatorLattice.build(grid, n_across=3, pitch=0.1, coupling=0.25)
+    assert lattice.grid_shape == grid.shape
+    assert lattice.influence_basis(grid).B.shape == (9, 5, 7)

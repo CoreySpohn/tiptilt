@@ -68,7 +68,7 @@ def _round_straight_through_jvp(primals, tangents):
 class ActuatorLattice(eqx.Module):
     """An actuator-lattice OPD basis evaluated by two sampled matrices.
 
-    The dense influence basis stores one ``(npix, npix)`` map per actuator,
+    The dense influence basis stores one ``(ny, nx)`` map per actuator,
     which stops being possible long before flight scale (two 96 x 96 lattices
     on a 2048-pixel pupil are ~600 GB). The influence function is separable,
     ``coupling^((x^2 + y^2) / pitch^2) = g(x) g(y)``, so the surface of the
@@ -128,7 +128,7 @@ class ActuatorLattice(eqx.Module):
             pitch: Actuator pitch in pupil-diameter units.
             coupling: Influence at the adjacent actuator as a fraction of the
                 poke (sets the Gaussian width, ``sigma = pitch /
-                sqrt(-ln coupling)``).
+                sqrt(-2 ln coupling)``).
             center: ``(x, y)`` of the lattice center in pupil-diameter units.
 
         Returns:
@@ -188,14 +188,14 @@ class ActuatorLattice(eqx.Module):
     @property
     def grid_shape(self):
         """Spatial shape of the sampled surface."""
-        return (self.npix, self.npix)
+        return (self.gy.shape[0], self.gx.shape[0])
 
     def opd(self):
-        """The OPD map of the current command, ``(npix, npix)`` in nm."""
+        """The OPD map of the current command, ``(ny, nx)`` in nm."""
         return self.surface(self.coeffs)
 
     def surface(self, command):
-        """The OPD map of an arbitrary command, ``(npix, npix)`` in nm.
+        """The OPD map of an arbitrary command, ``(ny, nx)`` in nm.
 
         The command is cast to the lattice precision, so a float64 command on
         a float32 lattice is evaluated in float32.
@@ -243,7 +243,7 @@ class ActuatorLattice(eqx.Module):
         gx = jnp.asarray(self.gx)
         gy = jnp.asarray(self.gy)
         # B[(a, b)] = outer(gy[:, a], gx[:, b]) in (y, x) row-major order.
-        modes = jnp.einsum("ja,ib->abji", gy, gx).reshape(n * n, self.npix, self.npix)
+        modes = jnp.einsum("ja,ib->abji", gy, gx).reshape(n * n, *self.grid_shape)
         return ModeBasis(B=modes, coeffs=jnp.zeros(self.n_modes))
 
 

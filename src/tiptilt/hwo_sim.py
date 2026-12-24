@@ -26,6 +26,7 @@ from pathlib import Path
 import jax.numpy as jnp
 import numpy as np
 from astropy.io import fits
+from hwoutils.leaves import require_range
 from hwoutils.numerics import is_uniform
 from jax.typing import ArrayLike
 from jaxtyping import Array
@@ -145,6 +146,8 @@ def load_hwo_sim(
     z_slice = slice(None) if num_zern is None else slice(0, num_zern)
     with fits.open(data_dir / "sensitivities.fits", memmap=True) as hdul:
         raw = hdul[0].data  # (wl, pix, re/im, seg, zern)
+        if num_zern is not None:
+            require_range("num_zern", num_zern, 1, raw.shape[-1])
         if wl_indices is None:
             block = np.asarray(raw[:, :, :, :, z_slice])
         else:
@@ -213,7 +216,7 @@ def segment_zernike_series(
         )
     coeffs = coeffs.reshape(time_s.size, num_seg, -1)
     if num_zern is not None:
-        if num_zern > coeffs.shape[2]:
+        if not 1 <= num_zern <= coeffs.shape[2]:
             raise ValueError(
                 f"asked for {num_zern} Zernikes but the series has "
                 f"{coeffs.shape[2]} per segment"
