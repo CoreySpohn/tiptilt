@@ -55,6 +55,17 @@ linear in the command. Take the field of the optic at the last command and add t
 of its path, or linearize again. With `star.at` of a flat mirror as the field, the price is on
 the whole command and not on its change.
 
+**A loop that asks for a command in every step** should not send images through the optic
+for each of them. Take the answers once, for the pixels of the hole alone. A path for 88 modes
+and 580 pixels then takes 5 ms on one core, where whole images through the optic take 300.
+
+```python continuation
+inside = hole > 0
+answers = star.answers(mirror)[:, :, None, inside]
+cut = StarField.from_table(mirror, jnp.zeros(4), field[:, None, inside], answers)
+nm = CommandPath.build(cut, cut.field, mirror).at_ridge(1.0)
+```
+
 ## A field from pairs of probes
 
 The mirror adds a known field `p` in one frame and `-p` in the next. The difference of the
