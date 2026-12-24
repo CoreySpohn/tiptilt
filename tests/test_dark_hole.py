@@ -684,6 +684,7 @@ def test_a_file_holds_the_loop(world, tmp_path):
         cwd=tmp_path,
         env=os.environ | {"JAX_ENABLE_X64": x64},
         check=True,
+        timeout=300,
     )
     other, read = load(tmp_path / "read.fit")
     assert difference(loop, other) is None
