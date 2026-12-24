@@ -4,6 +4,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from scipy.special import gamma, kv
 
 from tiptilt.turbulence import frozen_flow_sequence, von_karman_screen
 
@@ -30,18 +31,45 @@ class TestVonKarmanScreen:
         assert not jnp.iscomplexobj(screen)  # OPD is real
         assert abs(float(jnp.mean(screen))) < 1e-6 * float(jnp.std(screen))  # no piston
 
-    def test_structure_function_has_five_thirds_slope(self):
-        """The inertial-range structure function follows r^(5/3) (Kolmogorov)."""
-        key = jax.random.PRNGKey(1)
-        screens = jnp.stack(
-            [
-                von_karman_screen(k, 256, 0.01, 0.2, WL, l0_m=50.0)
-                for k in jax.random.split(key, 40)
-            ]
-        )
-        r, d = _structure_function(screens, 0.01, [2, 4, 8, 16])
-        slope = np.polyfit(np.log(r), np.log(d), 1)[0]
-        np.testing.assert_allclose(slope, 5.0 / 3.0, atol=0.2)
+    @pytest.mark.medium(reason="1000 screens of each spectrum")
+    @pytest.mark.parametrize("outer_m", [None, 5.0])
+    def test_structure_function_is_the_law_up_to_the_width(self, outer_m):
+        """Fails if a screen lacks the part of the spectrum that is wider than itself.
+
+        1000 screens of 6.4 m, along both axes, from 0.1 to 6.3 m, against the closed
+        forms of Kolmogorov, and of von Karman with an outer scale of 5 m. The mean
+        scatters by up to 4 percent at the widest, so the seed is part of the test.
+        """
+        size, dx_m, r0_m = 64, 0.1, 0.15
+        gaps = np.array([1, 2, 4, 16, 32, 50, 63])
+
+        def squares(key):
+            phase = von_karman_screen(key, size, dx_m, r0_m, WL, outer_m)
+            phase = phase * 2 * jnp.pi / WL
+            return jnp.stack(
+                [
+                    (
+                        jnp.mean((phase[:, g:] - phase[:, :-g]) ** 2)
+                        + jnp.mean((phase[g:] - phase[:-g]) ** 2)
+                    )
+                    / 2
+                    for g in gaps
+                ]
+            )
+
+        keys = jax.random.split(jax.random.key(0), 1000)
+        found = jnp.mean(jax.lax.map(squares, keys), axis=0)
+        r = gaps * dx_m
+        law = 6.88 * (r / r0_m) ** (5 / 3)
+        if outer_m is not None:
+            x = 2 * np.pi * r / outer_m
+            law = (
+                (outer_m / r0_m) ** (5 / 3)
+                * (2 ** (1 / 6) * gamma(11 / 6) / np.pi ** (8 / 3))
+                * (24 / 5 * gamma(6 / 5)) ** (5 / 6)
+                * (gamma(5 / 6) / 2 ** (1 / 6) - x ** (5 / 6) * kv(5 / 6, x))
+            )
+        np.testing.assert_allclose(found, law, rtol=0.05)
 
     def test_structure_function_scales_with_r0(self):
         """Halving r0 raises D(r) by 2^(5/3) (the r0^-5/3 dependence)."""
@@ -59,28 +87,30 @@ class TestVonKarmanScreen:
         np.testing.assert_allclose(ratio, 2.0 ** (5.0 / 3.0), rtol=0.15)
 
 
-class TestFrozenFlow:
-    @pytest.mark.parametrize("shift", [3, -3])
-    def test_sequence_shape_and_frozen_flow_shift(self, shift):
-        """Frozen flow translates one screen: frame k+1 is frame k shifted by the
-        wind, so the overlapping region matches."""
-        seq = frozen_flow_sequence(
-            jax.random.PRNGKey(3),
-            npix=64,
-            dx_m=0.02,
-            r0_m=0.2,
-            wavelength_nm=WL,
-            n_frames=5,
-            shift_px=shift,
+@pytest.mark.parametrize("wind", [(3.0, -2.0), (-3.0, 2.0)])
+def test_wind_moves_one_pattern(wind):
+    """Fails if the wind bends the pattern, blows the other way or skips half a pixel.
+
+    Each frame is the one before it, moved by the wind along both axes. Two steps of
+    half the wind, which are parts of a pixel, are one step of it.
+    """
+
+    def frames(count, wind):
+        settings = dict(npix=64, dx_m=0.02, r0_m=0.2, wavelength_nm=WL)
+        key = jax.random.key(3)
+        return np.asarray(
+            frozen_flow_sequence(key, **settings, n_frames=count, shift_px=wind)
         )
-        assert seq.shape == (5, 64, 64)
-        a, b = np.asarray(seq[:2])
-        a, b = (
-            (a[:, :-shift], b[:, shift:])
-            if shift > 0
-            else (a[:, -shift:], b[:, :shift])
-        )
-        np.testing.assert_allclose(a, b, atol=1e-9)  # frame 1 = frame 0 shifted
+
+    now, after = frames(2, wind)
+    x, y = map(int, wind)
+    still = np.s_[max(0, -y) : 64 - max(0, y), max(0, -x) : 64 - max(0, x)]
+    moved = np.s_[max(0, y) : 64 + min(0, y), max(0, x) : 64 + min(0, x)]
+    size = np.abs(now).max()
+    np.testing.assert_allclose(after[moved], now[still], atol=1e-12 * size)
+    half = frames(3, (0.5 * wind[0], 0.5 * wind[1]))
+    np.testing.assert_allclose(half[2], after, atol=1e-12 * size)
+    assert np.abs(half[1] - now).max() > 1e-3 * size
 
 
 def test_kolmogorov_slope():
