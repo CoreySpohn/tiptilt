@@ -24,7 +24,6 @@ from tiptilt.control import (
     PredictiveController,
     StrokeMinController,
 )
-from tiptilt.multichannel import FeedForwardController
 
 WL = 500.0
 _KS = [(3, 1), (3, 0), (3, 2), (2, 1), (4, 1), (3, -1)]
@@ -244,7 +243,6 @@ _LEAF_CASES = {
         ),
         ["gain"],
     ),
-    "feed_forward": (lambda cast: FeedForwardController(_z2(), cast(0.5)), ["gain"]),
     "predictive": (
         lambda cast: PredictiveController(
             _efc(cast), jnp.zeros(2), cast(1.0), jnp.asarray(False)

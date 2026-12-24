@@ -65,8 +65,6 @@ basis.
 - **Control** (`control`): electric-field conjugation, stroke minimization,
   and a predictive law behind a common `AbstractController` seam. The loop that
   applies a law is yours.
-- **Channels** (`multichannel`): the cross-channel feed-forward law of a shared
-  deformable mirror.
 - **Hardware** (`dm`): a programmable actuator-grid deformable mirror
   (Gaussian influence functions, per-actuator stroke limits) whose command
   vector is actuator-space, the language published control algorithms speak.

@@ -8,7 +8,6 @@ import numpy as np
 import pytest
 from hwoutils.leaves import canonical
 from hwoutils.precision import PrecisionError
-from physicaloptix.multichannel import ChannelLinearization, MultiChannelLinearization
 from scenes import wfs_plus_science
 
 import tiptilt as tt
@@ -109,8 +108,7 @@ def test_controller_steps_require_float64(refuses, model, scenario):
     free = tt.MatrixFreeEFCController(
         model, model.operating_point, leaf(0.5), 0.1, 4, 1e-6
     )
-    feed = tt.FeedForwardController(response.T, leaf(0.5))
-    for controller in (efc, pred, stroke, free, feed):
+    for controller in (efc, pred, stroke, free):
         refuses(controller.command_delta, estimate)
     refuses(free.relinearize, model.operating_point)
     refuses(stroke.contrast, estimate)
@@ -121,33 +119,6 @@ def test_controller_steps_require_float64(refuses, model, scenario):
         estimate,
         through="EFCController.command_delta",
     )
-
-
-def test_multichannel_design_requires_float64(refuses, model, scenario):
-    """Fails if a float32 channel response is used in a shared-arm solve.
-
-    Args:
-        refuses: Checks the precision error and the remedy for this lane.
-        model: Single-pixel dark-zone model with a complex64 Jacobian.
-        scenario: Forked optical system with a float32 entrance field.
-    """
-    plane = jnp.ones(model.mask.shape, dtype=jnp.complex64)
-    field = scenario.params["input_field"]
-    channel = ChannelLinearization("wfs", plane, plane[None], field.grid)
-    mcl = MultiChannelLinearization((channel,), 500.0, "opd", 1.0)
-    refuses(tt.MultiChannelModel.build, mcl, {"wfs": model.mask})
-    field_vector = plane[model.mask]
-    multi = tt.MultiChannelModel(
-        ("wfs",), (model.g_dz,), (field_vector,), (model.mask,)
-    )
-    refuses(
-        tt.FeedForwardController.build,
-        multi,
-        sense=("wfs",),
-        gain=1.0,
-        regularization=0.1,
-    )
-    refuses(tt.shared_dm_command, multi, "wfs", field_vector, regularization=0.1)
 
 
 def test_sensing_requires_float64(refuses, model):

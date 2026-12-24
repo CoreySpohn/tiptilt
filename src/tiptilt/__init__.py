@@ -40,11 +40,6 @@ from tiptilt.hwo_sim import (
     segment_zernike_series,
 )
 from tiptilt.lowfs import lowfs_calibrate
-from tiptilt.multichannel import (
-    FeedForwardController,
-    MultiChannelModel,
-    shared_dm_command,
-)
 from tiptilt.sensing import (
     KalmanFieldEstimator,
     pairwise_estimate,
@@ -68,10 +63,8 @@ __all__ = [
     "CommandPath",
     "DarkZoneModel",
     "EFCController",
-    "FeedForwardController",
     "KalmanFieldEstimator",
     "MatrixFreeEFCController",
-    "MultiChannelModel",
     "PredictiveController",
     "StrokeMinController",
     "__version__",
@@ -88,7 +81,6 @@ __all__ = [
     "probe_set",
     "random_walk_trajectory",
     "segment_zernike_series",
-    "shared_dm_command",
     "von_karman_screen",
     "zwfs_reconstruct",
 ]

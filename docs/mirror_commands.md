@@ -126,5 +126,12 @@ modes from the channel that senses, and take away the field that they make in al
 give the channels that do not sense a weight of zero. An error that only the sensing channel
 has is taken for the drift and goes into the others.
 
+## What replaced the older controllers and estimators
+
+| Before | Now |
+|---|---|
+| `FeedForwardController`, `shared_dm_command` | a `StarField` with all channels and a weight for each |
+| `MultiChannelModel` | `StarField.from_table`, or a function that stacks the channels |
+
 `tiptilt.dark_hole.conjugate` gives the command at one ridge too. Use it for derivatives
 in the field, the weights or the optic, which the path refuses.
