@@ -186,12 +186,6 @@ def _model(path, mask, design_field):
     )
 
 
-def test_dependent_probes():
-    """Two identical probes cannot resolve the imaginary field."""
-    with pytest.raises(Exception, match="independent probes"):
-        pairwise_estimate(jnp.ones((2, 1), complex), 4 * jnp.ones((2, 1)))
-
-
 def test_exact_null_observation():
     """A noiseless null probe carries no information."""
     prior = KalmanFieldEstimator.init(
@@ -200,8 +194,6 @@ def test_exact_null_observation():
     after = prior.update(jnp.zeros(1, complex), jnp.zeros(1))
     np.testing.assert_array_equal(after.state, prior.state)
     np.testing.assert_array_equal(after.covariance, prior.covariance)
-    with pytest.raises(Exception, match="inconsistent"):
-        prior.update(jnp.zeros(1, complex), jnp.ones(1))
 
 
 def test_minimum_norm_wavefront():

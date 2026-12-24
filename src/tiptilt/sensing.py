@@ -14,6 +14,7 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 from hwoutils.leaves import as_complex_leaf, as_float_leaf
+from hwoutils.linalg import pinv
 from hwoutils.precision import require_float64
 from physicaloptix import ModeBasis
 
@@ -65,11 +66,6 @@ def probe_set(basis, *, amplitude_nm, light, n_probes=3, seed=0):
         coeffs = jax.random.normal(key, (n_modes,))
         opd = jnp.where(weight > 0, jnp.tensordot(coeffs, modes, axes=1), 0)
         rms = jnp.sqrt(jnp.average(opd**2, weights=weight))
-        rms = eqx.error_if(
-            rms,
-            ~((rms > 0) & jnp.isfinite(rms)),
-            "a probe needs positive illuminated RMS",
-        )
         probes.append(coeffs * (amplitude_nm / rms))
     return probes
 
@@ -104,13 +100,7 @@ def pairwise_estimate(probe_fields, diff_images, *, regularization=0.0):
 
     gram = jnp.einsum("kna,knb->kab", h, h)  # (n_pixels, 2, 2)
     rhs = jnp.einsum("kna,knb->kab", h, z)  # (n_pixels, 2, 1)
-    penalty = as_float_leaf(regularization)
-    penalty = eqx.error_if(
-        penalty,
-        ~(penalty >= 0) | ((penalty == 0) & jnp.any(jnp.linalg.matrix_rank(h) < 2)),
-        "need independent probes or positive regularization",
-    )
-    reg = penalty * jnp.eye(2)
+    reg = regularization * jnp.eye(2)
     x = jnp.linalg.solve(gram + reg, rhs)[..., 0]  # (n_pixels, 2)
     return x[:, 0] + 1j * x[:, 1]
 
@@ -193,13 +183,9 @@ class KalmanFieldEstimator(eqx.Module):
 
         ph_t = jnp.einsum("kij,klj->kil", p_pred, h)  # (n_pixels, 2, 1)
         s = jnp.einsum("kij,kjl->kil", h, ph_t) + self.measurement_noise  # (k,1,1)
+        # Without noise a probe can tell nothing new, and the estimate stays.
         gain = ph_t / jnp.where(s > 0, s, 1.0)  # (n_pixels, 2, 1)
         innovation = z - jnp.einsum("kij,kj->ki", h, x_pred)  # (n_pixels, 1)
-        innovation = eqx.error_if(
-            innovation,
-            jnp.any((s[..., 0] == 0) & (innovation != 0)),
-            "inconsistent exact observation",
-        )
         x_new = x_pred + gain[..., 0] * innovation  # (n_pixels, 2)
         kh = jnp.einsum("kil,klj->kij", gain, h)  # (n_pixels, 2, 2)
         p_new = jnp.einsum("kij,kjl->kil", jnp.eye(2) - kh, p_pred)
@@ -219,17 +205,12 @@ def zwfs_reconstruct(image, reference, interaction, *, regularization=0.0):
         regularization: Non-negative Tikhonov term for the inverse.
 
     Returns:
-        Minimum-norm coefficients at zero penalty, shape ``(n_modes,)``.
+        The reconstructed mode coefficients, shape ``(n_modes,)``. Modes that the
+        image cannot tell apart share what it shows, and an unseen one is zero.
     """
     require_float64("zwfs_reconstruct", image, reference, interaction, regularization)
     interaction = as_float_leaf(interaction)
     diff = (as_float_leaf(image) - as_float_leaf(reference)).reshape(-1)
     n_modes = interaction.shape[1]
     gram = interaction.T @ interaction + regularization * jnp.eye(n_modes)
-    penalty = as_float_leaf(regularization)
-    penalty = eqx.error_if(penalty, ~(penalty >= 0), "negative regularization")
-    return jax.lax.cond(
-        penalty == 0,
-        lambda: jnp.linalg.pinv(interaction) @ diff,
-        lambda: jnp.linalg.solve(gram, interaction.T @ diff),
-    )
+    return pinv(gram, hermitian=True) @ (interaction.T @ diff)

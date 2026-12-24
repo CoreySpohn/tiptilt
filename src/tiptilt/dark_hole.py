@@ -77,13 +77,7 @@ def conjugate(
     ridge, least = as_float_leaf(ridge), jnp.min(as_float_leaf(weights))
     ridge = eqx.error_if(
         ridge,
-        ~(
-            jnp.isfinite(ridge)
-            & jnp.all(jnp.isfinite(weights))
-            & (least >= 0)
-            & (ridge >= 0)
-            & (ridge + least > 0)
-        ),
+        ~((ridge >= 0) & (ridge + least > 0)),
         "the ridge has to be positive where some pixels have no weight",
     )
 
@@ -157,8 +151,8 @@ def sense_field(
         The star's field with the new values, their ``error`` and the names of the
         exposures. The error has a row for each pixel, so sense no more pixels than the
         hole has. Then the reason why a pixel was refused, or 0, shape ``(ny, nx)``. A
-        refused pixel stays as it was in ``star``, with sd per quadrature
-        and sqrt(2) times sd for the complex RMS error.
+        refused pixel stays as it was in ``star``, and its error is ``sqrt(2) * sd``,
+        that of both parts together.
     """
     require_float64("sense_field", data, variance, probes)
     shape = data.shape[1:]

@@ -19,10 +19,10 @@ The machinery is two pieces on the existing seams:
 """
 
 import equinox as eqx
-import jax
 import jax.numpy as jnp
 import numpy as np
 from hwoutils.leaves import as_complex_leaf, as_float_leaf
+from hwoutils.linalg import pinv
 from hwoutils.precision import require_float64
 from jaxtyping import Array
 
@@ -115,16 +115,8 @@ def shared_dm_command(model, sense, e_hat, *, regularization, gain=1.0):
     h = jnp.concatenate([jnp.real(g), jnp.imag(g)], axis=0)  # (2n, m)
     z = jnp.concatenate([jnp.real(e_hat), jnp.imag(e_hat)])
     gram = h.T @ h + regularization * jnp.eye(h.shape[1])
-    penalty = eqx.error_if(
-        as_float_leaf(regularization),
-        ~(jnp.asarray(regularization) >= 0),
-        "negative regularization",
-    )
-    eps_hat = jax.lax.cond(
-        penalty == 0,
-        lambda: jnp.linalg.pinv(h) @ z,
-        lambda: jnp.linalg.solve(gram, h.T @ z),
-    )
+    # The least coefficients, where the arm cannot tell modes apart.
+    eps_hat = pinv(gram, hermitian=True) @ (h.T @ z)
     return -gain * eps_hat, eps_hat
 
 
@@ -188,17 +180,8 @@ class FeedForwardController(AbstractController):
         pixel_weights = np.repeat(weights, [block.shape[0] for block in blocks])
         ht_w = h.T * jnp.tile(jnp.asarray(pixel_weights), 2)
         gram = ht_w @ h + regularization * jnp.eye(h.shape[1])
-        root = jnp.sqrt(jnp.tile(jnp.asarray(pixel_weights), 2))
-        penalty = eqx.error_if(
-            as_float_leaf(regularization),
-            ~(jnp.asarray(regularization) >= 0),
-            "negative regularization",
-        )
-        solve_matrix = jax.lax.cond(
-            penalty == 0,
-            lambda: jnp.linalg.pinv(h * root[:, None]) * root,
-            lambda: jnp.linalg.solve(gram, ht_w),
-        )
+        # The least coefficients, where the arms cannot tell modes apart.
+        solve_matrix = pinv(gram, hermitian=True) @ ht_w
         return cls(solve_matrix=solve_matrix, gain=gain)
 
     def command_delta(self, estimate):

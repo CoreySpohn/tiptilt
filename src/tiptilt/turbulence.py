@@ -26,12 +26,10 @@ def _phase_screen(key, npix, dx_m, r0_m, l0_m):
     fx, fy = jnp.meshgrid(f, f)
     f_squared = fx**2 + fy**2
     outer = 0.0 if l0_m is None else (1.0 / l0_m) ** 2
-    psd = (
-        0.023
-        * r0_m ** (-5.0 / 3.0)
-        * (f_squared + outer).at[0, 0].set(1.0) ** (-11.0 / 6.0)
-    )
-
+    # The zero frequency is piston. It is taken out of the amplitude below, and 1 here
+    # keeps the slope finite.
+    f_squared = (f_squared + outer).at[0, 0].set(1.0)
+    psd = 0.023 * r0_m ** (-5.0 / 3.0) * f_squared ** (-11.0 / 6.0)
     cell = 1.0 / (npix * dx_m)  # frequency-grid spacing
     key_re, key_im = jax.random.split(key)
     noise = jax.random.normal(key_re, (npix, npix)) + 1j * jax.random.normal(
@@ -86,12 +84,7 @@ def frozen_flow_sequence(
     screen = _phase_screen(key, span, dx_m, r0_m, l0_m) * (
         wavelength_nm / (2.0 * jnp.pi)
     )
-    return jnp.stack(
-        [
-            screen[:npix, start : start + npix]
-            for start in (
-                (n_frames - 1) * max(shift_px, 0) - k * shift_px
-                for k in range(n_frames)
-            )
-        ]
-    )
+    # A pattern that moves to the right is read ever farther to the left.
+    first = (n_frames - 1) * max(shift_px, 0)
+    starts = [first - k * shift_px for k in range(n_frames)]
+    return jnp.stack([screen[:npix, start : start + npix] for start in starts])

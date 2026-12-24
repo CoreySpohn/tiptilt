@@ -182,7 +182,7 @@ def _check_timescales(timescales_s, n_modes):
             f"timescales_s has shape {tau.shape}; expected a scalar or "
             f"({n_modes},) to match the covariance"
         )
-    if not np.all(np.isfinite(tau) & (tau > 0.0)):
+    if not np.all(tau > 0.0):
         raise ValueError("timescales_s must be positive")
     return tau
 
@@ -200,7 +200,7 @@ def _check_times(times_s):
         ValueError: If they are not 1D, empty, or not strictly ascending.
     """
     times = np.asarray(times_s, dtype=float)
-    if times.ndim != 1 or times.size == 0 or not np.isfinite(times).all():
+    if times.ndim != 1 or times.size == 0:
         raise ValueError(f"times_s must be a non-empty 1D array, got {times.shape}")
     if times.size > 1 and not np.all(np.diff(times) > 0.0):
         raise ValueError("times_s must be strictly ascending")
@@ -476,9 +476,9 @@ def creep_trajectory(rates_nm_per_s, *, times_s, key=None, rate_shape=None):
     With ``rate_shape`` the per-mode rate is drawn from a gamma distribution
     of that shape scaled to the requested mean, which keeps the sign of
     ``rates_nm_per_s`` in EVERY realization: the creep is one-sided, and the
-    skewness at positive elapsed times is sign(rate) * 2 / sqrt(rate_shape)
-    for a nonzero rate. Large shapes approach a deterministic ramp. Rates are drawn
-    independently per mode.
+    coefficients are skewed by ``2 / sqrt(rate_shape)`` in its direction
+    rather than Gaussian. Large ``rate_shape`` recovers the deterministic ramp.
+    Rates are drawn independently per mode.
 
     Args:
         rates_nm_per_s: Per-mode creep rate in nm/s, shape ``(m,)``. Its sign

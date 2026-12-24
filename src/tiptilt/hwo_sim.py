@@ -210,7 +210,6 @@ def segment_zernike_series(
         raise ValueError(
             f"coefficients has {coeffs.shape[0]} frames but time_s has {time_s.size}"
         )
-    require_range("num_seg", num_seg, 1)
     if coeffs.shape[1] % num_seg:
         raise ValueError(
             f"{coeffs.shape[1]} modes is not divisible by {num_seg} segments"

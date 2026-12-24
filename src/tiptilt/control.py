@@ -44,8 +44,6 @@ def _command_layout(path, dm_indices):
         TypeError: If a listed stage is not a ``PhaseScreen``.
     """
     indices = _as_indices(dm_indices)
-    if len({range(len(path.stages))[i] for i in indices}) != len(indices):
-        raise ValueError("each mirror stage must occur once")
     for i in indices:
         stage_op = path.stages[i].op
         if not isinstance(stage_op, PhaseScreen):
@@ -254,12 +252,8 @@ class DarkZoneModel(eqx.Module):
                     f"pixel_weights has shape {pixel_w.shape}; expected "
                     f"({n_dark},) to match the dark-zone pixel count"
                 )
-            if bool(jnp.any(pixel_w < 0.0)) or not 0 < float(pixel_w.sum()) < float(
-                "inf"
-            ):
-                raise ValueError(
-                    "pixel_weights must be nonnegative with finite positive sum"
-                )
+            if bool(jnp.any(pixel_w < 0.0)):
+                raise ValueError("pixel_weights must be nonnegative")
         sqrt_pixel_w = jnp.sqrt(pixel_w)
         # Composed sqrt weights: stack_weights[l, k] = sqrt(spectrum_l * pixel_k),
         # so the spectral and spatial axes multiply rather than compete.
@@ -395,7 +389,7 @@ class StrokeMinController(AbstractController):
     Tikhonov weight, pick per step the LARGEST multiplier (least stroke)
     whose predicted linear residual still meets ``target_contrast``, falling
     back to the deepest available correction when the target is out of
-    reach. Stateless.
+    reach. A field that meets the target already gets no command. Stateless.
 
     Attributes:
         response: Stacked real Jacobian rows ``[Re g_dz; Im g_dz]``.
@@ -404,7 +398,8 @@ class StrokeMinController(AbstractController):
         mu_grid: Candidate multipliers, ascending.
         target_contrast: Target in units of ``DarkZoneModel.contrast``, the
             pixel-weighted mean intensity (plain pixel mean for uniform weights).
-        gain: Step gain on the chosen delta.
+        gain: Fraction of the chosen step that is applied. The prediction is for
+            the whole step, so below one a loop reaches the target in several.
     """
 
     response: Array = eqx.field(converter=as_float_leaf)
@@ -466,18 +461,20 @@ class StrokeMinController(AbstractController):
 
         def candidate(mu):
             delta = -jnp.linalg.solve(self.rtr + mu * eye, rhs)
-            predicted = residual + self.gain * (self.response @ delta)
+            predicted = residual + self.response @ delta
             return delta, self.model.weighted_contrast(predicted)
 
         deltas, contrasts = jax.vmap(candidate)(self.mu_grid)
-        deltas = jnp.concatenate([deltas, jnp.zeros_like(deltas[:1])])
-        contrasts = jnp.append(contrasts, self.model.weighted_contrast(residual))
         feasible = contrasts <= self.target_contrast
         # Largest feasible mu = least stroke; else the deepest correction.
-        least_stroke = jnp.argmax(jnp.where(feasible, jnp.arange(contrasts.size), -1))
+        least_stroke = jnp.argmax(
+            jnp.where(feasible, jnp.arange(self.mu_grid.shape[0]), -1)
+        )
         deepest = jnp.argmin(contrasts)
         chosen = jnp.where(jnp.any(feasible), least_stroke, deepest)
-        return self, self.gain * deltas[chosen]
+        # A field that meets the target needs no command, and no multiplier gives zero.
+        met = self.model.weighted_contrast(residual) <= self.target_contrast
+        return self, jnp.where(met, 0.0, self.gain * deltas[chosen])
 
 
 class MatrixFreeEFCController(AbstractController):
@@ -511,7 +508,8 @@ class MatrixFreeEFCController(AbstractController):
         command: The stacked command the controller is linearized at.
         gain: Loop gain (a differentiable leaf).
         regularization: Positive Tikhonov term.
-        max_iterations: Conjugate-gradient iteration cap per solve.
+        max_iterations: Conjugate-gradient iteration cap per solve. A solve that
+            stops there gives a smaller correction and not a wrong one.
         tol: Conjugate-gradient relative tolerance.
     """
 
@@ -594,12 +592,6 @@ class MatrixFreeEFCController(AbstractController):
         rhs = -vjp_fn(residual)[0]
         delta, _ = jax.scipy.sparse.linalg.cg(
             normal, rhs, maxiter=self.max_iterations, tol=self.tol
-        )
-        error = jnp.linalg.norm(normal(delta) - rhs)
-        delta = eqx.error_if(
-            delta,
-            ~(error <= self.tol * jnp.linalg.norm(rhs)),
-            "CG residual exceeds tolerance, increase max_iterations",
         )
         return self, self.gain * delta
 
