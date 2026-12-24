@@ -25,7 +25,7 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
-from hwoutils.leaves import as_float_leaf
+from hwoutils.leaves import as_float_leaf, optional
 from hwoutils.radial import get_center
 from jaxtyping import Array
 from physicaloptix import ModeBasis, PhaseScreen, PlaneKind
@@ -250,16 +250,6 @@ def _positive_finite(x):
     return math.isfinite(x) and x > 0.0
 
 
-def _optional_float_leaf(x):
-    """Store an optional per-actuator table as a float leaf, ``None`` stays ``None``."""
-    return None if x is None else as_float_leaf(x)
-
-
-def _optional_float(x):
-    """Store an optional scalar as a Python float, ``None`` stays ``None``."""
-    return None if x is None else float(x)
-
-
 class ActuatorDM(PhaseScreen):
     """A deformable mirror on an :class:`ActuatorLattice`: flight-scale ready.
 
@@ -299,10 +289,10 @@ class ActuatorDM(PhaseScreen):
     """
 
     basis: ActuatorLattice
-    actuator_gains: Array | None = eqx.field(converter=_optional_float_leaf)
-    actuator_offsets_nm: Array | None = eqx.field(converter=_optional_float_leaf)
-    dac_step_nm: float | None = eqx.field(static=True, converter=_optional_float)
-    stroke_limit_nm: float | None = eqx.field(static=True, converter=_optional_float)
+    actuator_gains: Array | None = eqx.field(converter=optional(as_float_leaf))
+    actuator_offsets_nm: Array | None = eqx.field(converter=optional(as_float_leaf))
+    dac_step_nm: float | None = eqx.field(static=True, converter=optional(float))
+    stroke_limit_nm: float | None = eqx.field(static=True, converter=optional(float))
 
     def __init__(
         self,
