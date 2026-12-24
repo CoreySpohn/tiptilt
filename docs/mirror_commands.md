@@ -130,8 +130,14 @@ has is taken for the drift and goes into the others.
 
 | Before | Now |
 |---|---|
+| `EFCController` | `CommandPath.build(star, field, names, weights).at_ridge(ridge)`, times your gain |
+| `MatrixFreeEFCController` | the same. The path never forms a matrix |
+| `StrokeMinController` | `CommandPath.for_light(light)`, in the unit of the weighted square of the field, where the target was a weighted mean |
+| `PredictiveController` | the field of the drift after `Process.advance`, as above, or `field + alpha * (field - last)` by hand |
 | `FeedForwardController`, `shared_dm_command` | a `StarField` with all channels and a weight for each |
+| `DarkZoneModel` | `StarField.linearize(function, names, point_nm)`, with the hole as `weights` |
 | `MultiChannelModel` | `StarField.from_table`, or a function that stacks the channels |
+| `AbstractController` | nothing: a command is a function of the field |
 
 `tiptilt.dark_hole.conjugate` gives the command at one ridge too. Use it for derivatives
 in the field, the weights or the optic, which the path refuses.

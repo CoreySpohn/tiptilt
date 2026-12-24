@@ -13,8 +13,8 @@ propagation engine (`physicaloptix`) deliberately leaves out:
    Zernikes) plus per-mode temporal statistics produce a drifting
    wavefront: a table of the modes against time, for a
    `WavefrontHistory` of `optixstuff`.
-2. **Wavefront control.** Focal-plane and low-order sensing, control
-   laws over a dark-zone linearization, deformable-mirror models, and a
+2. **Wavefront control.** Focal-plane and low-order sensing, the path
+   from a field to a mirror command, deformable-mirror models, and a
    loop that holds a dark hole on science frames.
 
 A history is a part of the telescope of a camera, so images, frames and

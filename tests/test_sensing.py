@@ -17,7 +17,6 @@ from physicaloptix import (
 )
 from priorities import Factor, Gaussian
 
-from tiptilt.control import DarkZoneModel
 from tiptilt.sensing import (
     KalmanFieldEstimator,
     pairwise_estimate,
@@ -251,13 +250,6 @@ class TestKalmanEstimator:
         tr2 = self._trace(est)
         assert tr1 < tr0
         assert tr2 < tr1
-
-
-def _model(path, mask, design_field):
-    """The single-mirror dark-zone model whose design field is ``design_field``."""
-    return DarkZoneModel.build(
-        path, 0, mask, jacobian_field=design_field, materialize_jacobian=False
-    )
 
 
 def test_exact_null_observation():

@@ -2,7 +2,6 @@
 
 import re
 
-import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -37,98 +36,14 @@ def scenario():
     return setup
 
 
-@pytest.fixture(scope="module")
-def model(scenario):
-    path = scenario.params["system"].trunk
-    dark_shape = scenario.params["input_field"].data.shape
-    mask = jnp.zeros(dark_shape, dtype=bool).at[0, 0].set(True)
-    unit = jnp.ones(1, dtype=jnp.float32)
-    response = jnp.ones((1, 4), dtype=jnp.complex64)
-    return tt.DarkZoneModel(
-        path,
-        scenario.params["input_field"],
-        (1,),
-        (),
-        mask,
-        unit,
-        unit,
-        unit,
-        unit,
-        response,
-        jnp.zeros_like(response[0].real),
-    )
-
-
-def test_control_design_requires_float64(refuses, model, scenario):
-    """Fails if a design can linearize or factor a float32 plant.
-
-    Args:
-        refuses: Checks the precision error and the remedy for this lane.
-        model: Single-pixel dark-zone model with a complex64 Jacobian.
-        scenario: Forked optical system with a float32 entrance field.
-    """
-    field = scenario.params["input_field"]
-    refuses(tt.DarkZoneModel.build, model.path, 1, model.mask, jacobian_field=field)
-    refuses(model.weighted_dark_zone, field.data)
-    refuses(model.weighted_contrast, model.g_dz[0])
-    refuses(model.contrast, field.data, through="DarkZoneModel.weighted_dark_zone")
-    regularized = dict(gain=0.5, regularization=0.1)
-    refuses(tt.EFCController.build, model, **regularized)
-    refuses(tt.PredictiveController.build, model, **regularized)
-    refuses(tt.StrokeMinController.build, model, target_contrast=0.1)
-    refuses(tt.MatrixFreeEFCController.build, model, **regularized)
-
-
-def test_controller_steps_require_float64(refuses, model, scenario):
-    """Fails if direct application or a traced step bypasses design-time refusal.
-
-    Args:
-        refuses: Checks the precision error and the remedy for this lane.
-        model: Single-pixel dark-zone model with a complex64 Jacobian.
-        scenario: Forked optical system with a float32 entrance field.
-    """
-    estimate = jnp.ones(1, dtype=complex)
-    response = jnp.concatenate((model.g_dz.real, model.g_dz.imag))
-    narrow = response.dtype
-
-    def leaf(x):
-        return jnp.asarray(x, dtype=narrow)
-
-    efc = tt.EFCController(response.T, model.stack_weights, leaf(0.5))
-    start = estimate.astype(jnp.result_type(narrow, 1j))
-    pred = tt.PredictiveController(efc, start, leaf(0.5), jnp.asarray(False))
-    stroke = tt.StrokeMinController(
-        response,
-        response.T @ response,
-        model,
-        jnp.ones(1, narrow),
-        leaf(0.1),
-        leaf(0.5),
-    )
-    free = tt.MatrixFreeEFCController(
-        model, model.operating_point, leaf(0.5), 0.1, 4, 1e-6
-    )
-    for controller in (efc, pred, stroke, free):
-        refuses(controller.command_delta, estimate)
-    refuses(free.relinearize, model.operating_point)
-    refuses(stroke.contrast, estimate)
-    # Supply the controller as a JIT argument so its matrix is a tracer.
-    refuses(
-        jax.jit(lambda law, e: law.command_delta(e)[1]),
-        efc,
-        estimate,
-        through="EFCController.command_delta",
-    )
-
-
-def test_sensing_requires_float64(refuses, model):
+def test_sensing_requires_float64(refuses, scenario):
     """Fails if a probe design or field reconstruction accepts float32 data.
 
     Args:
         refuses: Checks the precision error and the remedy for this lane.
-        model: Single-pixel dark-zone model with a complex64 Jacobian.
+        scenario: Forked optical system with a float32 entrance field.
     """
-    basis = model.path.stages[1].op.basis
+    basis = scenario.params["system"].trunk.stage("shared_dm").basis
     narrow = canonical(basis, precision="float32")
     refuses(tt.probe_set, narrow, amplitude_nm=1.0, light=None)
     probe_fields = jnp.ones((2, 1), dtype=jnp.complex64)

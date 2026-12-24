@@ -47,9 +47,7 @@ def probe_set(basis, *, amplitude_nm, light, n_probes=3, seed=0):
 
     Returns:
         A list of ``n_probes`` command vectors (each shape ``(n_modes,)``).
-        They are stacked-command probes as they stand for a model with this
-        one mirror; for a model with several mirrors place each with
-        ``DarkZoneModel.embed_command``.
+        With several mirrors, set the commands of the others to zero.
     """
     require_float64("probe_set", basis, amplitude_nm)
     if not isinstance(basis, ModeBasis) or basis.n_modes == 0:

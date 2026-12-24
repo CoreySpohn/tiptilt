@@ -3,7 +3,7 @@
 This is the integration that makes the dark hole real: a deformable mirror in
 the entrance pupil, a multi-scale vortex coronagraph and a Lyot stop, and a
 two-dimensional dark zone dug against a broadband-in-frequency aberration by
-the law applied to the known field.
+the path of commands for the known field.
 """
 
 import jax.numpy as jnp
@@ -22,8 +22,6 @@ from physicaloptix import (
 )
 from physicaloptix.elements import SampledOptic
 from scenes import dig
-
-from tiptilt import DarkZoneModel, EFCController
 
 pytestmark = pytest.mark.float64_only(reason="deep-contrast vortex dark-hole control")
 
@@ -86,8 +84,7 @@ class TestCoronagraphDarkHole:
     @pytest.mark.slow
     def test_oracle_digs_a_real_dark_hole_in_the_vortex(self):
         path, _dm, input_field, _model_field, mask = _vortex_path()
-        model = DarkZoneModel.build(path, 0, mask, jacobian_field=input_field)
-        controller = EFCController.build(model, gain=0.5, regularization=1e-8)
-        _, history = dig(model, controller, input_field, 15)
+        options = dict(ridge=1e-8, gain=0.5, steps=15)
+        _, history = dig(path, ["dm"], input_field, 1.0 * mask, **options)
         # Perfect knowledge carves the region deep: orders of magnitude.
         assert float(history[-1]) < 1e-3 * float(history[0])

@@ -9,9 +9,9 @@ program that the propagation engine deliberately does not:
   piston/tip/tilt, deformable-mirror influence functions, Zernikes) plus
   per-mode temporal statistics produce a drifting wavefront, as a table of the
   modes against time for a ``WavefrontHistory`` of optixstuff.
-- **Wavefront control.** Focal-plane and low-order sensing, control laws over
-  a dark-zone linearization, deformable-mirror models, and a loop that holds a
-  dark hole on frames of the camera (``tiptilt.dark_hole``).
+- **Wavefront control.** Focal-plane and low-order sensing, the path from a field
+  to a mirror command, deformable-mirror models, and a loop that holds a dark hole
+  on frames of the camera (``tiptilt.dark_hole``).
 
 A history is a part of the telescope of a camera, so images, frames and laws
 follow it through any optic that knows its modes. Space wavefront control is the
@@ -22,14 +22,6 @@ Named for tip and tilt, the humblest wavefront correction.
 
 from tiptilt._version import __version__
 from tiptilt.command import CommandPath
-from tiptilt.control import (
-    AbstractController,
-    DarkZoneModel,
-    EFCController,
-    MatrixFreeEFCController,
-    PredictiveController,
-    StrokeMinController,
-)
 from tiptilt.dm import (
     ActuatorDM,
     ActuatorLattice,
@@ -57,16 +49,10 @@ from tiptilt.speckle import (
 from tiptilt.turbulence import frozen_flow_sequence, von_karman_screen
 
 __all__ = [
-    "AbstractController",
     "ActuatorDM",
     "ActuatorLattice",
     "CommandPath",
-    "DarkZoneModel",
-    "EFCController",
     "KalmanFieldEstimator",
-    "MatrixFreeEFCController",
-    "PredictiveController",
-    "StrokeMinController",
     "__version__",
     "compose_trajectories",
     "creep_trajectory",
