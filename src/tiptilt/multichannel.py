@@ -85,10 +85,6 @@ class MultiChannelModel(eqx.Module):
         """The named channel's ``(n_dark, m)`` shared-mode dark-zone block."""
         return self.g_blocks[self._index(name)]
 
-    def e_ref(self, name):
-        """The named channel's reference (nominal) dark-zone field."""
-        return self.e_refs[self._index(name)]
-
     def mask(self, name):
         """The named channel's boolean focal mask."""
         return self.masks[self._index(name)]
