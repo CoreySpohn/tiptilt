@@ -1,9 +1,12 @@
 """Tests for the pickoff low-order sensor."""
 
 import equinox as eqx
+import jax
 import jax.numpy as jnp
+import numpy as np
 import pytest
 from physicaloptix import OpticalPath, PlaneKind, SampledOptic, Stage
+from priorities import Factor, Gaussian
 from scenes import pointing_jitter
 
 from tiptilt.lowfs import lowfs_calibrate
@@ -53,6 +56,39 @@ def test_reconstruct_recovers_drift_including_focus(calibration):
     image = jnp.abs(outputs[p["sense"]].data) ** 2
     recovered = zwfs_reconstruct(image, reference, response)
     assert jnp.allclose(recovered, injected, rtol=0.1, atol=0.15)
+
+
+def test_an_image_gives_the_drift_with_its_error(calibration):
+    """Fails if the response fits other modes, or the stated error is not the real one.
+
+    Tip, tilt and focus are normal numbers of 2 nm, and the image has an even noise. The
+    mean square of 6,000 errors over their stated size is 1. A real drift of a few nm
+    comes back to a tenth, since the image also has its square.
+    """
+    p, reference, response = calibration
+    names, noise = ("tip", "tilt", "focus"), 1e-3 * jnp.abs(response).max()
+    known = Gaussian(names, jnp.zeros(3), 2.0 * jnp.eye(3))
+
+    def learn(image):
+        change = (image - reference).ravel()
+        seen = Factor(names, jnp.zeros(3), response / noise, change / noise, 0.0)
+        return known.given(seen)[0]
+
+    @jax.jit
+    def trial(key):
+        one, two = jax.random.split(key)
+        drift = known.sample(one)
+        image = reference + (response @ drift).reshape(reference.shape)
+        belief = learn(image + noise * jax.random.normal(two, image.shape))
+        return (belief.mean - drift) / jnp.linalg.norm(belief.root, axis=1)
+
+    z = jax.lax.map(trial, jax.random.split(jax.random.key(0), 2000))
+    np.testing.assert_allclose(jnp.sqrt(jnp.mean(z**2, axis=0)), 1, atol=0.05)
+
+    drift = jnp.array([3.0, -2.0, 2.0])
+    drifted = p["system"].with_commands(trunk={p["drift_stage"]: drift})
+    seen = jnp.abs(drifted.propagate(p["input_field"])[0][p["sense"]].data) ** 2
+    np.testing.assert_allclose(learn(seen).mean, drift, rtol=0.1, atol=0.15)
 
 
 def test_focus_needs_the_defocus_bias():

@@ -27,10 +27,14 @@ holds a dark hole with a gain solved once, and hands on the commands and the
 drift that it believed in, so that all frames of a held hole can be fitted
 together. The README has an example.
 
-The times of a history are seconds from the epoch of the scene, like the start of
-an exposure:
+For a loop of your own, `tiptilt.CommandPath` gives the command for a field: the least one
+for a wanted light, or the best one at a price. [One page](mirror_commands) shows it, with
+estimates of the field and their errors.
 
-```python
+The times of a history are seconds from the epoch of the scene, like the start of
+an exposure. Not run here, because the covariance and the telescope are yours:
+
+```python notest
 times_s = jnp.arange(0.0, 8 * 3600.0, 60.0)
 nm = ou_trajectory(covariance_nm2, timescales_s, key=key, times_s=times_s)
 history = WavefrontHistory(names, times_s, nm, held="linear")
@@ -40,5 +44,6 @@ telescope = Telescope(area_m2, history=history)
 ```{toctree}
 :maxdepth: 1
 
+From a field to a mirror command <mirror_commands>
 API reference <autoapi/index>
 ```

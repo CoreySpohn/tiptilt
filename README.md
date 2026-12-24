@@ -40,6 +40,11 @@ basis.
   and detector noise in them. It believes a `priorities.Process` about the drift
   and an `optixstuff` `StarField` about the optics, and it hands on the commands and the drift
   that a joint fit of the frames needs. See below.
+- **Commands** (`command`): `CommandPath` holds the commands that take a field away, from
+  the least to the best. Ask it for the least one that leaves a wanted light, or for the
+  best one at a price. It forms no matrix, so it serves mirrors with thousands of
+  actuators, and it says how far a command may be from the end of its path. The page
+  `docs/mirror_commands.md` shows it.
 - **Aberration sources** (`speckle`, `turbulence`): paths of the modes as tables
   for a history, and von Karman / frozen-flow screens. There is an exact per-mode
   Ornstein-Uhlenbeck process with a covariance between the modes

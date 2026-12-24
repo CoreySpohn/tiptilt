@@ -5,12 +5,14 @@ from dataclasses import field as dataclass_field
 
 import jax.numpy as jnp
 import numpy as np
+from hwoutils.constants import nm2m
 from optixstuff.grids import Frame, PixelGrid
 from physicaloptix import (
     BeamSplitter,
     Branch,
     Field,
     Fraunhofer,
+    Fresnel,
     ModeBasis,
     OpticalPath,
     OpticalSystem,
@@ -89,6 +91,96 @@ def _aperture(npix):
     axis = 2 * np.arange(npix) - (npix - 1)
     aperture = axis[:, None] ** 2 + axis[None, :] ** 2 <= npix**2
     return grid, xg, yg, aperture
+
+
+def path_field(path, stages, light):
+    """Return names for the commands of some mirrors, and the field as their function.
+
+    Args:
+        path: The ``OpticalPath``.
+        stages: Names of its mirrors, whose commands are laid one after the other.
+        light: The entrance field.
+    """
+    sizes = [path.stage(stage).command.size for stage in stages]
+    ends = np.cumsum(sizes)[:-1]
+
+    def field(nm):
+        moved = path.with_commands(dict(zip(stages, jnp.split(nm, ends), strict=True)))
+        data = moved.propagate(light)[0].data
+        return data.reshape(-1, *data.shape[-2:])
+
+    return tuple(f"dm{i}" for i in range(sum(sizes))), field
+
+
+# The ripples, in cycles across the pupil, that one mirror makes, and each of two.
+_ONE = [(3, 1), (3, 0), (3, 2), (2, 1), (4, 1), (3, -1)]
+_TWO = [(3, 0), (3, 1), (3, -1), (2, 0), (4, 0), (2, 1), (4, 1), (3, 2), (3, -2)]
+
+
+def one_mirror(npix=16, flaws=_ONE[:1], wide=False):
+    """A mirror and a lens: ``(path, light, hole)``.
+
+    The light has ripples of 3 nm. The hole is a few pixels about the speckle of the
+    first one, or with ``wide`` half a ring of them.
+    """
+    grid, xg, yg, aperture = _aperture(npix)
+    focal = PixelGrid.focal(32, 0.5, Frame(WL, DIAM_M, "circumscribed"))
+    opd = sum(3.0 * np.cos(2 * np.pi * (kx * xg + ky * yg)) for kx, ky in flaws)
+    light = Field(
+        jnp.asarray(aperture * np.exp(2j * np.pi * opd / WL)), grid, PlaneKind.PUPIL
+    )
+    path = OpticalPath(
+        stages=(
+            Stage(
+                "dm", PhaseScreen(_fourier_basis(npix, _ONE), grid, wavelength_nm=WL)
+            ),
+            Stage("science", Fraunhofer(grid_in=grid, grid_out=focal)),
+        )
+    )
+    x, y = map(np.asarray, focal.coordinates())
+    r = np.hypot(x, y)
+    if wide:
+        return path, light, jnp.asarray((r > 1.5) & (r < 5.0) & (x > 0.0))
+    return path, light, jnp.asarray((np.abs(x - 3.0) < 0.4) & (np.abs(y - 1.0) < 0.4))
+
+
+def two_mirrors(npix=16, alpha=0.0556):
+    """Two mirrors, one out of the pupil, and a flaw in amplitude: (path, light, hole).
+
+    The flaw makes one real speckle on either side of the star, and the hole has both. A
+    mirror in the pupil cannot take both away. ``alpha`` is near the Talbot distance at
+    which the other one changes the amplitude most (pi alpha 3^2 is about pi / 2).
+    """
+    grid, xg, _, aperture = _aperture(npix)
+    focal = PixelGrid.focal(32, 0.5, Frame(WL, DIAM_M, "circumscribed"))
+    ripple = 1.0 + 0.15 * np.cos(2 * np.pi * 3 * xg)
+    light = Field(jnp.asarray(aperture * ripple + 0j), grid, PlaneKind.PUPIL)
+    pupil, between = PlaneKind.PUPIL, PlaneKind.INTERMEDIATE
+
+    def lens(sign, plane_in, plane_out):
+        return Fresnel(
+            grid=grid,
+            distance_m=sign * alpha * DIAM_M**2 / (WL * nm2m),
+            beam_diameter_m=DIAM_M,
+            wavelength_nm=WL,
+            plane_in=plane_in,
+            plane_out=plane_out,
+            on_undersampled="record",
+        )
+
+    mirror = _fourier_basis(npix, _TWO)
+    path = OpticalPath(
+        stages=(
+            Stage("dm1", PhaseScreen(mirror, grid, wavelength_nm=WL)),
+            Stage("relay", lens(1, pupil, between)),
+            Stage("dm2", PhaseScreen(mirror, grid, wavelength_nm=WL, plane=between)),
+            Stage("relay_back", lens(-1, between, pupil)),
+            Stage("science", Fraunhofer(grid_in=grid, grid_out=focal)),
+        )
+    )
+    x, y = map(np.asarray, focal.coordinates())
+    both = (np.abs(x - 3.0) < 0.6) | (np.abs(x + 3.0) < 0.6)
+    return path, light, jnp.asarray(both & (np.abs(y) < 0.6))
 
 
 def _forked_system(npix=16, sci_ncpa_nm=0.0):

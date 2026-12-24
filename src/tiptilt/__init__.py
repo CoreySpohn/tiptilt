@@ -21,6 +21,7 @@ Named for tip and tilt, the humblest wavefront correction.
 """
 
 from tiptilt._version import __version__
+from tiptilt.command import CommandPath
 from tiptilt.control import (
     AbstractController,
     DarkZoneModel,
@@ -64,6 +65,7 @@ __all__ = [
     "AbstractController",
     "ActuatorDM",
     "ActuatorLattice",
+    "CommandPath",
     "DarkZoneModel",
     "EFCController",
     "FeedForwardController",
