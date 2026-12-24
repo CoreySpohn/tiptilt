@@ -44,6 +44,8 @@ def _command_layout(path, dm_indices):
         TypeError: If a listed stage is not a ``PhaseScreen``.
     """
     indices = _as_indices(dm_indices)
+    if len({range(len(path.stages))[i] for i in indices}) != len(indices):
+        raise ValueError("each mirror stage must occur once")
     for i in indices:
         stage_op = path.stages[i].op
         if not isinstance(stage_op, PhaseScreen):
@@ -252,8 +254,12 @@ class DarkZoneModel(eqx.Module):
                     f"pixel_weights has shape {pixel_w.shape}; expected "
                     f"({n_dark},) to match the dark-zone pixel count"
                 )
-            if bool(jnp.any(pixel_w < 0.0)):
-                raise ValueError("pixel_weights must be nonnegative")
+            if bool(jnp.any(pixel_w < 0.0)) or not 0 < float(pixel_w.sum()) < float(
+                "inf"
+            ):
+                raise ValueError(
+                    "pixel_weights must be nonnegative with finite positive sum"
+                )
         sqrt_pixel_w = jnp.sqrt(pixel_w)
         # Composed sqrt weights: stack_weights[l, k] = sqrt(spectrum_l * pixel_k),
         # so the spectral and spatial axes multiply rather than compete.
@@ -460,15 +466,15 @@ class StrokeMinController(AbstractController):
 
         def candidate(mu):
             delta = -jnp.linalg.solve(self.rtr + mu * eye, rhs)
-            predicted = residual + self.response @ delta
+            predicted = residual + self.gain * (self.response @ delta)
             return delta, self.model.weighted_contrast(predicted)
 
         deltas, contrasts = jax.vmap(candidate)(self.mu_grid)
+        deltas = jnp.concatenate([deltas, jnp.zeros_like(deltas[:1])])
+        contrasts = jnp.append(contrasts, self.model.weighted_contrast(residual))
         feasible = contrasts <= self.target_contrast
         # Largest feasible mu = least stroke; else the deepest correction.
-        least_stroke = jnp.argmax(
-            jnp.where(feasible, jnp.arange(self.mu_grid.shape[0]), -1)
-        )
+        least_stroke = jnp.argmax(jnp.where(feasible, jnp.arange(contrasts.size), -1))
         deepest = jnp.argmin(contrasts)
         chosen = jnp.where(jnp.any(feasible), least_stroke, deepest)
         return self, self.gain * deltas[chosen]
@@ -588,6 +594,12 @@ class MatrixFreeEFCController(AbstractController):
         rhs = -vjp_fn(residual)[0]
         delta, _ = jax.scipy.sparse.linalg.cg(
             normal, rhs, maxiter=self.max_iterations, tol=self.tol
+        )
+        error = jnp.linalg.norm(normal(delta) - rhs)
+        delta = eqx.error_if(
+            delta,
+            ~(error <= self.tol * jnp.linalg.norm(rhs)),
+            "CG residual exceeds tolerance, increase max_iterations",
         )
         return self, self.gain * delta
 

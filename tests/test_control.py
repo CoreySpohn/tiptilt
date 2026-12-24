@@ -25,6 +25,7 @@ from tiptilt.control import (
     EFCController,
     MatrixFreeEFCController,
     StrokeMinController,
+    _command_layout,
 )
 
 pytestmark = pytest.mark.float64_only(reason="wavefront control")
@@ -529,3 +530,46 @@ class TestPixelWeights:
             pixel_weights=soft,
         )
         assert float(history[-1]) < float(history[0])
+
+
+def test_duplicate_mirror_alias():
+    """A negative stage index can name the same mirror again."""
+    path, _, _ = _setup()
+    with pytest.raises(ValueError, match="once"):
+        _command_layout(path, (0, -2))
+
+
+def test_zero_weight_zone():
+    """A mean contrast needs positive weight."""
+    path, field, mask = _setup()
+    with pytest.raises(ValueError, match="positive sum"):
+        DarkZoneModel.build(
+            path,
+            0,
+            mask,
+            jacobian_field=field,
+            pixel_weights=jnp.zeros(int(mask.sum())),
+            materialize_jacobian=False,
+        )
+
+
+def test_feasible_field_needs_no_stroke():
+    """Zero motion is optimal for a field already below the bound."""
+    path, field, mask = _setup()
+    model = DarkZoneModel.build(path, 0, mask, jacobian_field=field)
+    law = StrokeMinController.build(model, target_contrast=1.0)
+    estimate = jnp.full((int(mask.sum()),), 0.01 + 0.02j)
+    np.testing.assert_array_equal(law.command_delta(estimate)[1], 0.0)
+
+
+def test_one_iteration_residual():
+    """The two real quadratures have distinct singular values."""
+    path, field, mask = _setup()
+    model = DarkZoneModel.build(
+        path, 0, mask, jacobian_field=field, materialize_jacobian=False
+    )
+    law = MatrixFreeEFCController.build(
+        model, gain=1.0, regularization=1e-6, max_iterations=1, tol=1e-13
+    )
+    with pytest.raises(Exception, match="CG residual"):
+        law.command_delta(jnp.full((int(mask.sum()),), 0.01 + 0.02j))
