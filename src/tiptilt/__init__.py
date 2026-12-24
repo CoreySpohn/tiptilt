@@ -36,9 +36,6 @@ from tiptilt.sensing import probe_set
 from tiptilt.speckle import (
     compose_trajectories,
     creep_trajectory,
-    ou_covariance,
-    ou_lag_covariance,
-    ou_trajectory,
     random_walk_trajectory,
 )
 from tiptilt.turbulence import frozen_flow_sequence, von_karman_screen
@@ -54,9 +51,6 @@ __all__ = [
     "hwo_sim_star",
     "load_hwo_sim",
     "lowfs_calibrate",
-    "ou_covariance",
-    "ou_lag_covariance",
-    "ou_trajectory",
     "probe_set",
     "random_walk_trajectory",
     "segment_zernike_series",
