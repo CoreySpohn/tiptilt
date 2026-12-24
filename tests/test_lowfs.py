@@ -10,7 +10,6 @@ from priorities import Factor, Gaussian
 from scenes import pointing_jitter
 
 from tiptilt.lowfs import lowfs_calibrate
-from tiptilt.sensing import zwfs_reconstruct
 
 pytestmark = pytest.mark.float64_only(reason="low-order wavefront control")
 
@@ -44,18 +43,6 @@ def test_calibration_predicts_poked_image(calibration):
     predicted = reference + (response @ poke).reshape(reference.shape)
     rel = jnp.linalg.norm(image - predicted) / jnp.linalg.norm(image - reference)
     assert rel < 0.05
-
-
-def test_reconstruct_recovers_drift_including_focus(calibration):
-    p, reference, response = calibration
-    injected = jnp.asarray([3.0, -2.0, 2.0])  # tip, tilt, focus in nm
-    idx = [stage.name for stage in p["system"].trunk.stages].index("jitter")
-    optic = p["system"].trunk.stages[idx].op.with_command(injected)
-    drifted = eqx.tree_at(lambda s: s.trunk.stages[idx].op, p["system"], optic)
-    outputs, _ = drifted.propagate(p["input_field"])
-    image = jnp.abs(outputs[p["sense"]].data) ** 2
-    recovered = zwfs_reconstruct(image, reference, response)
-    assert jnp.allclose(recovered, injected, rtol=0.1, atol=0.15)
 
 
 def test_an_image_gives_the_drift_with_its_error(calibration):

@@ -4,9 +4,9 @@ A pointing / low-order loop needs no field access: a fraction of the beam is
 split off ahead of the science instrument, imaged onto a camera, and the
 image's LINEAR intensity response to the corrector's modes is calibrated once
 (a response matrix about the operating point, taken through a forked
-``OpticalSystem``). :func:`tiptilt.sensing.zwfs_reconstruct` turns an image
-back into coefficients, which an integrator can hold against line-of-sight
-jitter and low-order drift while the science arm observes.
+``OpticalSystem``). With its rows, ``priorities.Gaussian.given`` turns an image
+back into coefficients and their errors, which an integrator can hold against
+line-of-sight jitter and low-order drift while the science arm observes.
 
 Even modes (focus and up) have no first-order intensity signature in an
 in-focus image, so the sensor arm carries a static DEFOCUS BIAS -- the

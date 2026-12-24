@@ -57,8 +57,9 @@ basis.
   pixel list), `hwo_sim_star` makes it an optic for a telescope with a known
   history of the wavefront, and `segment_zernike_series` shapes the series of its
   modes for that history.
-- **Sensing** (`sensing`): pairwise probes and the per-pixel field solve, a
-  per-pixel Kalman field filter, and Zernike wavefront sensor reconstruction.
+- **Sensing** (`sensing`): `probe_set` makes the commands of pairwise probes. The field
+  of each pixel and its error come from `priorities.Gaussian.given`, also for a field that
+  moves between the pairs. `docs/mirror_commands.md` has the few lines that it takes.
 - **Pointing** (`lowfs`): `lowfs_calibrate` builds the response matrix of a
   defocused low-order sensor on a forked pickoff arm.
 - **Hardware** (`dm`): a programmable actuator-grid deformable mirror

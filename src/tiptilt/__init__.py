@@ -32,12 +32,7 @@ from tiptilt.hwo_sim import (
     segment_zernike_series,
 )
 from tiptilt.lowfs import lowfs_calibrate
-from tiptilt.sensing import (
-    KalmanFieldEstimator,
-    pairwise_estimate,
-    probe_set,
-    zwfs_reconstruct,
-)
+from tiptilt.sensing import probe_set
 from tiptilt.speckle import (
     compose_trajectories,
     creep_trajectory,
@@ -52,7 +47,6 @@ __all__ = [
     "ActuatorDM",
     "ActuatorLattice",
     "CommandPath",
-    "KalmanFieldEstimator",
     "__version__",
     "compose_trajectories",
     "creep_trajectory",
@@ -63,10 +57,8 @@ __all__ = [
     "ou_covariance",
     "ou_lag_covariance",
     "ou_trajectory",
-    "pairwise_estimate",
     "probe_set",
     "random_walk_trajectory",
     "segment_zernike_series",
     "von_karman_screen",
-    "zwfs_reconstruct",
 ]

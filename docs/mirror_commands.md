@@ -138,6 +138,9 @@ has is taken for the drift and goes into the others.
 | `DarkZoneModel` | `StarField.linearize(function, names, point_nm)`, with the hole as `weights` |
 | `MultiChannelModel` | `StarField.from_table`, or a function that stacks the channels |
 | `AbstractController` | nothing: a command is a function of the field |
+| `pairwise_estimate` | `Gaussian.given`, as above, or `sense_field` on raw frames |
+| `KalmanFieldEstimator` | `Gaussian.given` after each pair, and `wait` between them |
+| `zwfs_reconstruct` | `Gaussian.given` with the matrix of `lowfs_calibrate` |
 
 `tiptilt.dark_hole.conjugate` gives the command at one ridge too. Use it for derivatives
 in the field, the weights or the optic, which the path refuses.
