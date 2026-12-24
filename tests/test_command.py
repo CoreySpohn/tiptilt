@@ -95,6 +95,9 @@ def test_a_short_path_says_what_it_misses():
     near = jax.vmap(lambda r: short.at_ridge(r, rtol=jnp.inf))(ridges)
     away, bound = np.linalg.norm(near - ends, axis=1), jax.vmap(short.miss_nm)(ridges)
     assert np.all(away <= bound * (1 + 1e-9) + 1e-12)
+    # It is the residual of the normal equations, which the whole matrix gives too.
+    left = (field + near @ matrix.T) @ matrix + ridges[:, None] * near
+    np.testing.assert_allclose(bound * ridges, np.linalg.norm(left, axis=1), atol=1e-13)
     size = np.linalg.norm(near, axis=1)
     settled = bound < 1e-2 * size
     assert settled[-1] and not settled[0]

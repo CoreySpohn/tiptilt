@@ -41,7 +41,8 @@ class CommandPath(eqx.Module):
     A command ``c`` leaves the light ``sum(weights * |field + answer(c)|**2)``. For each
     price of a command, the ridge, one command makes that light plus ``ridge * |c|**2``
     least. No smaller command leaves as little light as this one. All of these lie on
-    one path, from no command at an infinite ridge to the least light without one::
+    one path, from no command at an infinite ridge to the least light at a ridge of
+    zero::
 
         path = CommandPath.build(star, star.field, mirror, hole)
         nm = path.for_light(1e-3)  # the least command that leaves 1e-3 electrons/s
