@@ -58,6 +58,9 @@ def conjugate(
     response. No matrix is formed. A solution that stops at ``max_steps`` is a smaller
     correction and not a wrong one.
 
+    It has derivatives in everything. For a wanted light, for several ridges, or to
+    know how far a command is from the solution, use :class:`tiptilt.CommandPath`.
+
     Args:
         star: The star's field. Only its response is read.
         field: The field to remove, shape ``(C, ny, nx)``.

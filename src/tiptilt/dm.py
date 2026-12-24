@@ -15,10 +15,8 @@ sampled matrices, never from one map per actuator.
 ``ActuatorDM`` is a ``PhaseScreen`` on that lattice, with optional hardware
 (DAC steps, per-actuator gains and offsets, a stroke limit). Because it is an
 ordinary ``PhaseScreen``, everything built on a path with a mirror works on it
-unchanged (``linearize``, ``DarkZoneModel`` and the laws over it), with the
-command vector in actuator space. The
-lattice size sets the correctable field of view (a dark hole reaches about
-``n_across / 2`` lambda/D).
+unchanged, with the command vector in actuator space. The lattice size sets the
+correctable field of view (a dark hole reaches about ``n_across / 2`` lambda/D).
 """
 
 import math

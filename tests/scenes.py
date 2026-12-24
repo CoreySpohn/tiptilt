@@ -3,14 +3,18 @@
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 
+import jax
 import jax.numpy as jnp
 import numpy as np
+from hwoutils.constants import nm2m
 from optixstuff.grids import Frame, PixelGrid
+from optixstuff.star_field import StarField
 from physicaloptix import (
     BeamSplitter,
     Branch,
     Field,
     Fraunhofer,
+    Fresnel,
     ModeBasis,
     OpticalPath,
     OpticalSystem,
@@ -20,7 +24,7 @@ from physicaloptix import (
     zernike_basis,
 )
 
-from tiptilt.control import DarkZoneModel, EFCController
+from tiptilt.command import CommandPath
 from tiptilt.sensing import probe_set
 
 WL = 500.0
@@ -34,41 +38,49 @@ class Scenario:
     params: dict = dataclass_field(default_factory=dict)
 
 
-def dig(model, controller, field, n_steps):
-    """Apply a law to the known field, step by step: ``(command, contrast history)``.
+def dig(path, stages, light, hole, *, ridge, gain, steps, model_light=None):
+    """Dig a hole with a known field, from a flat mirror: ``(command, history)``.
 
     Args:
-        model: The ``DarkZoneModel``.
-        controller: The law. One that can relinearize does so at every command.
-        field: The true entrance field, sent through the model's path.
-        n_steps: Steps from a flat mirror.
+        path: The optics.
+        stages: Names of the mirrors.
+        light: The true entrance field.
+        hole: Weight of each pixel.
+        ridge: Price of each step.
+        gain: Share of the command that is applied.
+        steps: Number of steps.
+        model_light: Entrance field of the model, whose answer is taken once. The true
+            one if None.
+
+    Returns:
+        The last command, and the mean light in the hole before each step.
     """
-    command, history = jnp.zeros(model.n_total), []
-    relinearize = getattr(controller, "relinearize", None)
-    for _ in range(n_steps):
-        data = model.focal_of(command, field)
-        history.append(model.contrast(data))
-        if relinearize is not None:
-            controller = relinearize(command)
-        controller, delta = controller.command_delta(model.dark_zone_unweighted(data))
-        command = command + delta
-    return command, jnp.stack(history)
+    names, field = path_field(path, stages, light)
+    model = path_field(path, stages, light if model_light is None else model_light)[1]
+    star = StarField.linearize(model, names, jnp.zeros(len(names))).held()
+
+    @jax.jit
+    def step(command, _):
+        seen = field(command)
+        path = CommandPath.build(star, seen, names, hole, steps=len(names))
+        mean = jnp.sum(hole * jnp.abs(seen) ** 2) / jnp.sum(hole)
+        return command + gain * path.at_ridge(ridge), mean
+
+    return jax.lax.scan(step, jnp.zeros(len(names)), None, length=steps)
 
 
 def oracle_dig(params, gain=None):
-    """Dig with a known field: ``(command, contrast history)``."""
-    model = DarkZoneModel.build(
+    """Dig with a known field: ``(command, history)``."""
+    return dig(
         params["path"],
-        params["dm_indices"],
-        params["mask"],
-        jacobian_field=params.get("model_field") or params["input_field"],
-    )
-    controller = EFCController.build(
-        model,
+        ["dm"],
+        params["input_field"],
+        1.0 * params["mask"],
+        ridge=params["regularization"],
         gain=params["gain"] if gain is None else gain,
-        regularization=params["regularization"],
+        steps=params["n_steps"],
+        model_light=params["model_field"],
     )
-    return dig(model, controller, params["input_field"], params["n_steps"])
 
 
 def _fourier_basis(npix, freqs, amp_nm=5.0):
@@ -89,6 +101,96 @@ def _aperture(npix):
     axis = 2 * np.arange(npix) - (npix - 1)
     aperture = axis[:, None] ** 2 + axis[None, :] ** 2 <= npix**2
     return grid, xg, yg, aperture
+
+
+def path_field(path, stages, light):
+    """Return names for the commands of some mirrors, and the field as their function.
+
+    Args:
+        path: The ``OpticalPath``.
+        stages: Names of its mirrors, whose commands are laid one after the other.
+        light: The entrance field.
+    """
+    sizes = [path.stage(stage).command.size for stage in stages]
+    ends = np.cumsum(sizes)[:-1]
+
+    def field(nm):
+        moved = path.with_commands(dict(zip(stages, jnp.split(nm, ends), strict=True)))
+        data = moved.propagate(light)[0].data
+        return data.reshape(-1, *data.shape[-2:])
+
+    return tuple(f"dm{i}" for i in range(sum(sizes))), field
+
+
+# The ripples, in cycles across the pupil, that one mirror makes, and each of two.
+_ONE = [(3, 1), (3, 0), (3, 2), (2, 1), (4, 1), (3, -1)]
+_TWO = [(3, 0), (3, 1), (3, -1), (2, 0), (4, 0), (2, 1), (4, 1), (3, 2), (3, -2)]
+
+
+def one_mirror(npix=16, flaws=_ONE[:1], wide=False):
+    """A mirror and a lens: ``(path, light, hole)``.
+
+    The light has ripples of 3 nm. The hole is a few pixels about the speckle of the
+    first one, or with ``wide`` half a ring of them.
+    """
+    grid, xg, yg, aperture = _aperture(npix)
+    focal = PixelGrid.focal(32, 0.5, Frame(WL, DIAM_M, "circumscribed"))
+    opd = sum(3.0 * np.cos(2 * np.pi * (kx * xg + ky * yg)) for kx, ky in flaws)
+    light = Field(
+        jnp.asarray(aperture * np.exp(2j * np.pi * opd / WL)), grid, PlaneKind.PUPIL
+    )
+    path = OpticalPath(
+        stages=(
+            Stage(
+                "dm", PhaseScreen(_fourier_basis(npix, _ONE), grid, wavelength_nm=WL)
+            ),
+            Stage("science", Fraunhofer(grid_in=grid, grid_out=focal)),
+        )
+    )
+    x, y = map(np.asarray, focal.coordinates())
+    r = np.hypot(x, y)
+    if wide:
+        return path, light, jnp.asarray((r > 1.5) & (r < 5.0) & (x > 0.0))
+    return path, light, jnp.asarray((np.abs(x - 3.0) < 0.4) & (np.abs(y - 1.0) < 0.4))
+
+
+def two_mirrors(npix=16, alpha=0.0556):
+    """Two mirrors, one out of the pupil, and a flaw in amplitude: (path, light, hole).
+
+    The flaw makes one real speckle on either side of the star, and the hole has both. A
+    mirror in the pupil cannot take both away. ``alpha`` is near the Talbot distance at
+    which the other one changes the amplitude most (pi alpha 3^2 is about pi / 2).
+    """
+    grid, xg, _, aperture = _aperture(npix)
+    focal = PixelGrid.focal(32, 0.5, Frame(WL, DIAM_M, "circumscribed"))
+    ripple = 1.0 + 0.15 * np.cos(2 * np.pi * 3 * xg)
+    light = Field(jnp.asarray(aperture * ripple + 0j), grid, PlaneKind.PUPIL)
+    pupil, between = PlaneKind.PUPIL, PlaneKind.INTERMEDIATE
+
+    def lens(sign, plane_in, plane_out):
+        return Fresnel(
+            grid=grid,
+            distance_m=sign * alpha * DIAM_M**2 / (WL * nm2m),
+            beam_diameter_m=DIAM_M,
+            wavelength_nm=WL,
+            plane_in=plane_in,
+            plane_out=plane_out,
+            on_undersampled="record",
+        )
+
+    mirror = _fourier_basis(npix, _TWO)
+    path = OpticalPath(
+        stages=(
+            Stage("dm1", PhaseScreen(mirror, grid, wavelength_nm=WL)),
+            Stage("relay", lens(1, pupil, between)),
+            Stage("dm2", PhaseScreen(mirror, grid, wavelength_nm=WL, plane=between)),
+            Stage("relay_back", lens(-1, between, pupil)),
+            Stage("science", Fraunhofer(grid_in=grid, grid_out=focal)),
+        )
+    )
+    x, y = map(np.asarray, focal.coordinates())
+    both = (np.abs(x - 3.0) < 0.6) | (np.abs(x + 3.0) < 0.6)
+    return path, light, jnp.asarray(both & (np.abs(y) < 0.6))
 
 
 def _forked_system(npix=16, sci_ncpa_nm=0.0):

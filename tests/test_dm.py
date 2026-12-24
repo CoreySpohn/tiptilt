@@ -22,12 +22,8 @@ from physicaloptix import (
     command_response,
     linearize_shared,
 )
-from scenes import dig, hardware_dm, oracle_dig
+from scenes import dig, hardware_dm, oracle_dig, path_field
 
-from tiptilt.control import (
-    DarkZoneModel,
-    EFCController,
-)
 from tiptilt.dm import (
     ActuatorDM,
     ActuatorLattice,
@@ -155,9 +151,8 @@ class TestActuatorLattice:
         )
         fxg, fyg = map(np.asarray, focal.coordinates())
         mask = jnp.asarray((np.abs(fxg - 3.0) < 0.8) & (np.abs(fyg - 1.0) < 0.8))
-        model = DarkZoneModel.build(path, 0, mask, jacobian_field=field)
-        controller = EFCController.build(model, gain=0.6, regularization=1e-6)
-        command, history = dig(model, controller, field, 12)
+        options = dict(ridge=1e-6, gain=0.6, steps=12)
+        command, history = dig(path, ["dm"], field, 1.0 * mask, **options)
         assert command.shape == (n * n,)
         assert float(history[-1]) < 0.1 * float(history[0])
         assert np.asarray(dm.surface(command)).shape == (npix, npix)
@@ -219,6 +214,12 @@ def _ideal_screen(device, command):
     )
 
 
+def _answers(path, light, hole):
+    """The change of the field in the hole per nm of each actuator, one a column."""
+    names, field = path_field(path, ["dm"], light)
+    return jax.jacfwd(lambda nm: field(nm)[0][hole])(jnp.zeros(len(names)))
+
+
 class TestActuatorDMHardware:
     def test_ideal_device_applies_the_command_unchanged(self):
         _grid, device, field = _actuator_setup()
@@ -271,8 +272,8 @@ class TestActuatorDMHardware:
         ideal, hardware = system_for(ideal_dev), system_for(device)
         ideal_path, _ = ideal.as_channel_path("science")
         hardware_path, _ = hardware.as_channel_path("science")
-        g_ideal = DarkZoneModel.build(ideal_path, 0, mask, jacobian_field=field).g_dz
-        g_hw = DarkZoneModel.build(hardware_path, 0, mask, jacobian_field=field).g_dz
+        g_ideal = _answers(ideal_path, field, mask)
+        g_hw = _answers(hardware_path, field, mask)
         assert jnp.max(jnp.abs(g_ideal[:, 3])) > 1e-6
         np.testing.assert_allclose(g_hw, g_ideal * gains, atol=1e-12)
         shared = linearize_shared(hardware, field, wavelength_nm=WL, shared_stage="dm")
@@ -300,9 +301,9 @@ class TestActuatorDMHardware:
                 Stage("science", Fraunhofer(grid_in=grid, grid_out=focal)),
             )
         )
-        model = DarkZoneModel.build(path, 0, mask, jacobian_field=field)
-        col = model.g_dz[:, 3]
-        others = jnp.delete(model.g_dz, 3, axis=1)
+        answers = _answers(path, field, mask)
+        col = answers[:, 3]
+        others = jnp.delete(answers, 3, axis=1)
         assert float(jnp.max(jnp.abs(col))) < 1e-14 * float(jnp.max(jnp.abs(others)))
 
     def test_stuck_actuator_offset_applies_without_command(self):

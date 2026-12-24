@@ -44,7 +44,6 @@ from skyscapes.physical_model import GridPhysicalModel
 from skyscapes.scene import FlatStar, Planet, Scene
 
 from tiptilt.dark_hole import DarkHoleLoop, conjugate, sense_field
-from tiptilt.sensing import pairwise_estimate
 
 pytestmark = pytest.mark.float64_only(reason="starlight at 1e-10 of the star")
 
@@ -268,9 +267,12 @@ def test_pairs_of_probes_give_the_classical_estimate():
     seconds = 100.0
     parts = data, 0, variance[0], probes / 10, 1e4
     found, _ = sense_field(star, *parts, frame_s=seconds, sensed_on=("a", "b"))
-    old = pairwise_estimate(p.reshape(2, -1), (data[::2] - data[1::2]).reshape(2, -1))
-    old = old.reshape(3, 4)
-    np.testing.assert_allclose(10 * found.field[0], old, rtol=1e-5)
+    # Two differences 4 Re(conj(field) p) for the two parts of the field of a pixel.
+    rows = 4 * jnp.moveaxis(jnp.stack([p.real, p.imag], axis=-1), 0, 2)
+    pairs = jnp.moveaxis(data[::2] - data[1::2], 0, -1)[..., None]
+    parts = np.linalg.solve(rows, pairs)[..., 0]
+    classic = parts[..., 0] + 1j * parts[..., 1]
+    np.testing.assert_allclose(10 * found.field[0], classic, rtol=1e-5)
     assert found.sensed_on == ("a", "b")
 
     three = 40 * jnp.exp(2j * jnp.pi * jnp.arange(3) / 3)[:, None, None]

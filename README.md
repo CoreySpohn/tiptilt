@@ -23,12 +23,11 @@ engine (`physicaloptix`) deliberately leaves out:
    per-mode temporal statistics produce a drifting wavefront: a table of the
    modes against time. An `optixstuff` `WavefrontHistory` holds it, and the
    telescope of a camera plays it through any optic that knows the modes.
-2. **Wavefront control.** Focal-plane and low-order sensing, control laws over a
-   dark-zone linearization, deformable-mirror models, and a loop that holds a
-   dark hole on science frames. Sensing, controller design and closed-loop
-   execution require float64. Enable JAX x64 before building the optical model. Passing
-   a float32 control model raises `hwoutils.precision.PrecisionError` with
-   instructions for converting it.
+2. **Wavefront control.** Focal-plane and low-order sensing, the path from a field to a
+   mirror command, deformable-mirror models, and a loop that holds a dark hole on
+   science frames. Sensing and closed-loop execution require float64. Enable JAX x64
+   before building the optical model. A star's field in float32 raises
+   `hwoutils.precision.PrecisionError` with instructions for converting it.
 
 Space wavefront control is the priority; atmospheric turbulence shares the mode
 basis.
@@ -40,6 +39,11 @@ basis.
   and detector noise in them. It believes a `priorities.Process` about the drift
   and an `optixstuff` `StarField` about the optics, and it hands on the commands and the drift
   that a joint fit of the frames needs. See below.
+- **Commands** (`command`): `CommandPath` holds the commands that take a field away, from
+  the least to the best. Ask it for the least one that leaves a wanted light, or for the
+  best one at a price. It forms no matrix, so it serves mirrors with thousands of
+  actuators, and it says how far a command may be from the end of its path. The page
+  `docs/mirror_commands.md` shows it.
 - **Aberration sources** (`speckle`, `turbulence`): paths of the modes as tables
   for a history, and von Karman / frozen-flow screens. There is an exact per-mode
   Ornstein-Uhlenbeck process with a covariance between the modes
@@ -53,18 +57,15 @@ basis.
   pixel list), `hwo_sim_star` makes it an optic for a telescope with a known
   history of the wavefront, and `segment_zernike_series` shapes the series of its
   modes for that history.
-- **Sensing** (`sensing`): pairwise probes and the per-pixel field solve, a
-  per-pixel Kalman field filter, and Zernike wavefront sensor reconstruction.
+- **Sensing** (`sensing`): `probe_set` makes the commands of pairwise probes. The field
+  of each pixel and its error come from `priorities.Gaussian.given`, also for a field that
+  moves between the pairs. `docs/mirror_commands.md` has the few lines that it takes.
 - **Pointing** (`lowfs`): `lowfs_calibrate` builds the response matrix of a
   defocused low-order sensor on a forked pickoff arm.
-- **Control** (`control`): electric-field conjugation, stroke minimization,
-  and a predictive law behind a common `AbstractController` seam. The loop that
-  applies a law is yours.
-- **Channels** (`multichannel`): the cross-channel feed-forward law of a shared
-  deformable mirror.
 - **Hardware** (`dm`): a programmable actuator-grid deformable mirror
   (Gaussian influence functions, per-actuator stroke limits) whose command
   vector is actuator-space, the language published control algorithms speak.
+
 The mode-basis constructors it builds on (`zernike_basis`,
 `segment_ptt_basis`, `fourier_dm_basis`) live in `physicaloptix`.
 
