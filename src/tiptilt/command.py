@@ -188,7 +188,9 @@ class CommandPath(eqx.Module):
         """
         ridge = as_float_leaf(ridge)
         command = self._along(ridge) @ self.along_nm
-        near = self.miss_nm(ridge) <= rtol * jnp.linalg.norm(command)
+        miss = self.miss_nm(ridge)
+        # No command misses nothing, also where any rtol will do.
+        near = (miss == 0) | (miss <= rtol * jnp.linalg.norm(command))
         return eqx.error_if(
             command,
             ~(near & (ridge >= 0)),

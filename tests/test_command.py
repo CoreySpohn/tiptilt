@@ -135,6 +135,7 @@ def test_a_field_that_is_dark_enough_needs_no_command():
     field = jnp.arange(5.0)
     value, slope = jax.value_and_grad(lambda x: jnp.sum(path(field).for_light(x)))(31.0)
     assert value == slope == 0
+    np.testing.assert_array_equal(path(field).for_light(31.0, rtol=jnp.inf), 0)
     np.testing.assert_array_equal(path(jnp.zeros(5)).for_light(0.0), 0)
     np.testing.assert_array_equal(path(jnp.zeros(5)).at_ridge(1.0), 0)
     with pytest.raises(RuntimeError, match="cannot be autodifferentiated"):
