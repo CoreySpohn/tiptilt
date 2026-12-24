@@ -5,8 +5,6 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from hwoutils.epoch import Epoch
-from optixstuff import FocalResponse
 from optixstuff.grids import Frame, PixelGrid
 from physicaloptix import (
     Field,
@@ -26,11 +24,7 @@ from tiptilt.control import (
     PredictiveController,
     StrokeMinController,
 )
-from tiptilt.hwo_sim import HwoSimSpeckleField
 from tiptilt.multichannel import FeedForwardController
-from tiptilt.speckle import TabulatedSpeckleField
-
-EPOCH = Epoch()
 
 WL = 500.0
 _KS = [(3, 1), (3, 0), (3, 2), (2, 1), (4, 1), (3, -1)]
@@ -223,51 +217,6 @@ class TestDarkZoneModelOperatingPoint:
         )
 
 
-def _hwo_sim_field(cast, sinusoid=False):
-    dark_zone = np.zeros((4, 4), bool)
-    dark_zone[1, :3] = True
-    if sinusoid:
-        drift = {
-            "amplitude": cast(np.ones((1, 2, 1))),
-            "frequency_hz": cast(np.full((1, 2, 1), 1e-3)),
-            "phase": cast(np.zeros((1, 2, 1))),
-        }
-    else:
-        drift = {
-            "drift_time_s": cast([0.0, 10.0]),
-            "drift_coefficients": cast(np.zeros((2, 1, 2))),
-        }
-    return HwoSimSpeckleField(
-        np.ones((1, 3), complex),
-        np.ones((1, 3, 2), complex),
-        dark_zone,
-        wavelengths_nm=cast([500.0]),
-        grid=PixelGrid.focal(4, 0.25, Frame(500.0, 1.0, "circumscribed")),
-        epoch_d=60000.5,
-        contrast_to_flux_fraction=cast(7e-3),
-        **drift,
-        epoch=EPOCH,
-    )
-
-
-def _tabulated_field(cast):
-    grid = PixelGrid.focal(4, 0.25, Frame(500.0, 1.0, "circumscribed"))
-    response = FocalResponse(
-        np.ones((4, 4), complex),
-        np.ones((2, 4, 4), complex),
-        grid,
-        1.0,
-        500.0,
-        wavelength_law="opd",
-    )
-    return TabulatedSpeckleField(
-        response,
-        cast([0.0, 10.0, 20.0]),
-        cast(np.zeros((3, 2))),
-        epoch=EPOCH,
-    )
-
-
 def _efc(cast):
     return EFCController(jnp.zeros((2, 2)), jnp.ones(2), cast(0.5))
 
@@ -302,20 +251,6 @@ _LEAF_CASES = {
         ),
         ["alpha"],
     ),
-    "hwo_sim": (
-        _hwo_sim_field,
-        [
-            "contrast_to_flux_fraction",
-            "wavelengths_nm",
-            "drift_time_s",
-            "drift_coefficients",
-        ],
-    ),
-    "hwo_sim_sinusoid": (
-        lambda cast: _hwo_sim_field(cast, sinusoid=True),
-        ["amplitude", "frequency_hz", "phase"],
-    ),
-    "tabulated": (_tabulated_field, ["times_s", "eps_table"]),
 }
 
 

@@ -4,57 +4,20 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from hwoutils.epoch import Epoch
 from hwoutils.numerics import COARSEST, eps
-from optixstuff import FocalResponse
-from optixstuff.grids import Frame, PixelGrid
 
 from tiptilt.speckle import (
     _psd_sqrt,
-    correlated_drift_field,
     ou_covariance,
     random_walk_trajectory,
 )
 
-EPOCH = Epoch()
 
-
-@pytest.fixture(scope="module")
-def response():
-    """Make a monochromatic response with two modes and one pixel.
-
-    Returns:
-        The shared focal response for checking drift field construction.
-    """
-    return FocalResponse(
-        np.ones((1, 1)),
-        np.ones((2, 1, 1)),
-        PixelGrid.focal(1, 0.25, Frame(500.0, 1.0, "circumscribed")),
-        1.0,
-        500.0,
-        wavelength_law="opd",
-    )
-
-
-@pytest.mark.parametrize("builder", ["correlated", "walk"])
-def test_tiny_indefinite_block_is_rejected(builder, response):
-    """A correlation of two is impossible at every variance scale.
-
-    Args:
-        builder: Public drift builder or channel block receiving the covariance.
-        response: A two-mode focal response.
-    """
+def test_tiny_indefinite_block_is_rejected():
+    """A correlation of two is impossible at every variance scale."""
     invalid = 1e-12 * np.array([[1, 2], [2, 1]])
-    key = jax.random.PRNGKey(0)
-    powers = np.ones(16)
-    frequencies = np.arange(1, 17)
-    kwargs = dict(key=key, frequencies_hz=frequencies, psd=powers)
-    if builder == "correlated":
-        with pytest.raises(ValueError, match="semidefinite"):
-            correlated_drift_field(response, invalid, **kwargs, epoch=EPOCH)
-    elif builder == "walk":
-        with pytest.raises(ValueError, match="semidefinite"):
-            random_walk_trajectory(invalid, key=key, times_s=[0, 1])
+    with pytest.raises(ValueError, match="semidefinite"):
+        random_walk_trajectory(invalid, key=jax.random.PRNGKey(0), times_s=[0, 1])
 
 
 @pytest.mark.parametrize("compiled", [False, True])

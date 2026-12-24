@@ -11,17 +11,15 @@ propagation engine (`physicaloptix`) deliberately leaves out:
 1. **Aberration generation.** A physically meaningful mode basis
    (segment piston/tip/tilt, deformable-mirror influence functions,
    Zernikes) plus per-mode temporal statistics produce a drifting
-   wavefront-error realization, delivered as a time-varying speckle
-   residual implementing the `optixstuff.AbstractSpeckleField` contract
-   on top of the `(E_nom, G)` linearization the engine provides.
+   wavefront: a table of the modes against time, for a
+   `WavefrontHistory` of `optixstuff`.
 2. **Wavefront control.** Focal-plane and low-order sensing, control
    laws over a dark-zone linearization, deformable-mirror models, and a
    loop that holds a dark hole on science frames.
 
-A residual enters the imaging chain through the speckle seam, so the
-image and yield layers pick it up without any change. Space wavefront
-control is the priority; atmospheric turbulence shares the mode basis
-and the residual interface.
+A history is a part of the telescope of a camera, so images, frames and
+laws follow it through any optic that knows its modes. Space wavefront
+control is the priority; atmospheric turbulence shares the mode basis.
 
 The module `tiptilt.dark_hole` closes a loop on the frames of the
 science, whatever makes them. It senses the star's field with known dithers,
@@ -29,14 +27,15 @@ holds a dark hole with a gain solved once, and hands on the commands and the
 drift that it believed in, so that all frames of a held hole can be fitted
 together. The README has an example.
 
-A speckle field sits on one named configuration of an `optixstuff.Observatory`
-and carries its own static `epoch`. Its `epoch_d` counts days from that epoch,
-and the renderer reads the field at the event stated on it with
-`Exposure.on_epoch`, so the field clock is independent of any scene. The
-replay is signed: the residual adds to the calibrated stellar floor and can
-lower it where it interferes against the nominal field. A released replay
-keeps its meaning when its field is built with `epoch` set to the scene epoch
-that `epoch_d` was measured from.
+The times of a history are seconds from the epoch of the scene, like the start of
+an exposure:
+
+```python
+times_s = jnp.arange(0.0, 8 * 3600.0, 60.0)
+nm = ou_trajectory(covariance_nm2, timescales_s, key=key, times_s=times_s)
+history = WavefrontHistory(names, times_s, nm, held="linear")
+telescope = Telescope(area_m2, history=history)
+```
 
 ```{toctree}
 :maxdepth: 1
