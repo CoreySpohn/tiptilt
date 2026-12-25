@@ -12,9 +12,11 @@ it is laid once for a field.
 
 ## The least command for a wanted light
 
-The star's field is a `StarField` of `optixstuff`: from an optic, from a delivered table,
-or from frames with probes. Here it is a table of random numbers for 6 x 6 pixels, in
-roots of electrons per second, with four modes of a mirror and one mode that drifts.
+The star's field is a `StarField` of `optixstuff`: from an optic, from a camera
+(`coronagraphoto.night.star_field`), from a delivered table, or from frames with probes.
+[A dark hole with two mirrors](two_mirrors.md) goes through all of it with an optic. Here the
+field is a table of random numbers for 6 x 6 pixels, in roots of electrons per second, with
+four modes of a mirror and one mode that drifts.
 
 ```python
 import jax
@@ -137,21 +139,7 @@ modes from the channel that senses, and take away the field that they make in al
 give the channels that do not sense a weight of zero. An error that only the sensing channel
 has is taken for the drift and goes into the others.
 
-## What replaced the older controllers and estimators
-
-| Before | Now |
-|---|---|
-| `EFCController` | `CommandPath.build(star, field, names, weights).at_ridge(ridge)`, times your gain |
-| `MatrixFreeEFCController` | the same. The path never forms a matrix |
-| `StrokeMinController` | `CommandPath.for_light(light)`, in the unit of the weighted square of the field, where the target was a weighted mean |
-| `PredictiveController` | the field of the drift after `Process.advance`, as above, or `field + alpha * (field - last)` by hand |
-| `FeedForwardController`, `shared_dm_command` | a `StarField` with all channels and a weight for each |
-| `DarkZoneModel` | `StarField.linearize(function, names, point_nm)`, with the hole as `weights` |
-| `MultiChannelModel` | `StarField.from_table`, or a function that stacks the channels |
-| `AbstractController` | nothing: a command is a function of the field |
-| `pairwise_estimate` | `Gaussian.given`, as above, or `sense_field` on raw frames |
-| `KalmanFieldEstimator` | `Gaussian.given` after each pair, and `wait` between them |
-| `zwfs_reconstruct` | `Gaussian.given` with the matrix of `lowfs_calibrate` |
+## Derivatives
 
 `tiptilt.dark_hole.conjugate` gives the command at one ridge too. Use it for derivatives
 in the field, the weights or the optic, which the path refuses.

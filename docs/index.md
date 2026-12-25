@@ -27,6 +27,9 @@ holds a dark hole with a gain solved once, and hands on the commands and the
 drift that it believed in, so that all frames of a held hole can be fitted
 together. The README has an example.
 
+New here? [A dark hole with two mirrors](two_mirrors) starts with a mirror that has an error
+of 1 nm, senses its starlight and takes it away.
+
 For a loop of your own, `tiptilt.CommandPath` gives the command for a field: the least one
 for a wanted light, or the best one at a price. [One page](mirror_commands) shows it, with
 estimates of the field and their errors.
@@ -45,6 +48,7 @@ telescope = Telescope(area_m2, history=history)
 ```{toctree}
 :maxdepth: 1
 
+A dark hole with two mirrors <two_mirrors>
 From a field to a mirror command <mirror_commands>
 API reference <autoapi/index>
 ```
