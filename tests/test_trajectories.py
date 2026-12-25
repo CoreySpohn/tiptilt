@@ -86,9 +86,10 @@ class TestRandomWalkTrajectory:
             np.cov(step.T), np.asarray(self.DIFFUSION) * 100.0, rtol=0.08
         )
 
-    def test_rejects_unsorted_times(self):
-        with pytest.raises(ValueError, match="ascending"):
-            self._build(jnp.asarray([0.0, 10.0, 5.0]))(jax.random.PRNGKey(0))
+    @pytest.mark.parametrize("last", [5.0, jnp.inf])
+    def test_rejects_times_that_do_not_increase_to_a_finite_one(self, last):
+        with pytest.raises(ValueError, match="finite and strictly increasing"):
+            self._build(jnp.asarray([0.0, 10.0, last]))(jax.random.PRNGKey(0))
 
     def test_rejects_indefinite_diffusion(self):
         with pytest.raises(ValueError, match="semidefinite"):
