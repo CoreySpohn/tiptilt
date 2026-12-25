@@ -138,8 +138,8 @@ class ActuatorLattice(eqx.Module):
         """
         if not 0.0 < coupling < 1.0:
             raise ValueError(f"coupling must be in (0, 1), got {coupling}")
-        if pitch <= 0.0:
-            raise ValueError(f"pitch must be positive, got {pitch}")
+        if not 0.0 < pitch < math.inf:
+            raise ValueError(f"pitch must be positive and finite, got {pitch}")
         npix = grid.shape[0]
         _, lattice_center_x = get_center((n_across, n_across))
         lattice = (np.arange(n_across) - lattice_center_x) * pitch

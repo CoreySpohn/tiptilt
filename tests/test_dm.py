@@ -178,6 +178,8 @@ class TestActuatorLattice:
                 )
         with pytest.raises(ValueError, match="pitch"):
             ActuatorLattice.build(PixelGrid.pupil(16), n_across=4, pitch=0.0)
+        with pytest.raises(ValueError, match="pitch"):
+            ActuatorLattice.build(PixelGrid.pupil(16), n_across=4, pitch=np.nan)
         step = PixelGrid.pupil(16).step
         turned = replace(PixelGrid.pupil(16), basis=((step, 0.1 * step), (0.0, step)))
         with pytest.raises(ValueError, match="axis-aligned"):
