@@ -30,7 +30,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from hwoutils import linalg
-from hwoutils.leaves import as_float_leaf, is_traced
+from hwoutils.leaves import as_float_leaf, is_traced, require_increasing
 from hwoutils.numerics import COARSEST, eps
 from hwoutils.precision import like
 
@@ -159,26 +159,6 @@ def _check_covariance(covariance_nm2, name="covariance_nm2"):
         return as_float_leaf(covariance_nm2)
 
 
-def _check_times(times_s):
-    """Validate a sample-time grid and return it as a numpy array.
-
-    Args:
-        times_s: Candidate sample times, shape ``(t,)``.
-
-    Returns:
-        The times as a numpy array.
-
-    Raises:
-        ValueError: If they are not 1D, empty, or not strictly ascending.
-    """
-    times = np.asarray(times_s, dtype=float)
-    if times.ndim != 1 or times.size == 0:
-        raise ValueError(f"times_s must be a non-empty 1D array, got {times.shape}")
-    if times.size > 1 and not np.all(np.diff(times) > 0.0):
-        raise ValueError("times_s must be strictly ascending")
-    return times
-
-
 def random_walk_trajectory(diffusion_nm2_per_s, *, key, times_s, start_nm=None):
     """Non-stationary random-walk drift: variance growing linearly in time.
 
@@ -209,7 +189,7 @@ def random_walk_trajectory(diffusion_nm2_per_s, *, key, times_s, start_nm=None):
     """
     diffusion = _check_covariance(diffusion_nm2_per_s, name="diffusion_nm2_per_s")
     n_modes = diffusion.shape[0]
-    times = _check_times(times_s)
+    times = require_increasing("times_s", times_s)
     origin = (
         jnp.zeros(n_modes, dtype=diffusion.dtype)
         if start_nm is None
@@ -268,7 +248,7 @@ def creep_trajectory(rates_nm_per_s, *, times_s, key=None, rate_shape=None):
         ValueError: If the time grid fails validation, if ``rate_shape`` is
             set without a ``key``, or if it is not strictly positive.
     """
-    times = _check_times(times_s)
+    times = require_increasing("times_s", times_s)
     rates = as_float_leaf(rates_nm_per_s)
     if rates.ndim != 1:
         raise ValueError(f"rates_nm_per_s must be 1D (m,), got {rates.shape}")
