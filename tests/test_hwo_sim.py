@@ -98,7 +98,8 @@ class TestLoadHwoSim:
 
     @pytest.mark.parametrize("nominal", [True, False], ids=["E0", "gain"])
     def test_refuses_selected_field_overflow(self, delivery_dir, nominal):
-        """Fails if a finite FITS component turns infinite in complex64 storage.
+        """Fails if a finite FITS component turns infinite or zero in complex64 storage,
+        or loses its imaginary part in a real one.
 
         Args:
             delivery_dir: Synthetic FITS directory and source planes.
@@ -117,11 +118,19 @@ class TestLoadHwoSim:
             wl_indices=(1,),
             frame=Frame(550.0, 6.5, "circumscribed"),
         )
-        with pytest.raises(ValueError, match="complex64"):
+        with pytest.raises(ValueError, match="must fit finite complex64"):
             load_hwo_sim(path, **kwargs)
+        if nominal:
+            e0[1, 0] = 0.0, 1e-50
+            fits.writeto(path / "E0.fits", e0, overwrite=True)
+            with pytest.raises(ValueError, match="underflow to zero in complex64"):
+                load_hwo_sim(path, **kwargs)
+            with pytest.raises(ValueError, match="dtype must be complex"):
+                load_hwo_sim(path, dtype=np.float64, **kwargs)
 
     def test_detector_spacing_uses_axis_offsets(self, delivery_dir):
-        """Fails if a translated detector axis changes the uniformity decision.
+        """Fails if a translated detector axis changes the uniformity decision, or is
+        placed on the other side of the star.
 
         Args:
             delivery_dir: Synthetic FITS directory and source planes.
@@ -136,10 +145,16 @@ class TestLoadHwoSim:
             perturbed[3] += shift
             fits.writeto(path / "detector_axis.fits", perturbed, overwrite=True)
             if accepted:
-                assert load_hwo_sim(path, **kwargs)["grid"].step == PIXEL_SCALE
+                grid = load_hwo_sim(path, **kwargs)["grid"]
+                assert grid.step == PIXEL_SCALE
+                # A camera far off the axis: the star is where the axis has its zero.
+                np.testing.assert_allclose(grid.coordinates().x[0], axis, rtol=1e-6)
             else:
                 with pytest.raises(ValueError, match="detector_axis"):
                     load_hwo_sim(path, **kwargs)
+        fits.writeto(path / "detector_axis.fits", axis[::-1], overwrite=True)
+        with pytest.raises(ValueError, match="must be ascending"):
+            load_hwo_sim(path, **kwargs)
 
     def test_rejects_a_wavelength_grid_of_the_wrong_length(self, delivery_dir):
         with pytest.raises(ValueError, match="wavelengths"):
