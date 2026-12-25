@@ -741,7 +741,7 @@ def test_a_step_is_the_filter_by_hand():
     other electrons. The light that both frames share takes their sum, so the
     difference of the frames of each pixel is left. Three passes, each about the last.
     """
-    loop, rng = _small(), np.random.default_rng(3)
+    loop, rng = _small(), np.random.default_rng(0)
     ahead = loop.predict(loop.drift.stationary(), [GAP_S, GAP_S])
     commands = loop.control(ahead, 0.01 * rng.normal(size=(2, 3)))
     data = rng.normal(900.0, 30.0, (2, 6, 6))
