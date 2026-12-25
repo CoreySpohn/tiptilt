@@ -71,6 +71,29 @@ class TestVonKarmanScreen:
             )
         np.testing.assert_allclose(found, law, rtol=0.05)
 
+    def test_the_halo_behind_one_screen_is_full_of_speckles(self):
+        """Fails if a screen is a sum of few waves, whose halo is a few bright spots.
+
+        The light in each cell of lambda/D behind many waves is that of a random walk:
+        its mean square is twice the square of its mean, and 9.5 percent of the cells
+        hold less than a tenth of the mean.
+        """
+        size = 64
+        keys = jax.random.split(jax.random.key(5), 40)
+        screens = jax.lax.map(
+            lambda k: von_karman_screen(k, size, 0.05, 0.15, WL), keys
+        )
+        y, x = np.indices((size, size)) - (size - 1) / 2
+        r = np.minimum(np.hypot(x, y) / size, 0.5)
+        light = np.abs(np.fft.fft2(np.asarray(screens) * np.cos(np.pi * r) ** 2)) ** 2
+        f = np.fft.fftfreq(size) * size
+        far = np.hypot(f, f[:, None])
+        ring = (far > 8) & (far < 28)
+        light = light[:, ring] * far[ring] ** (11 / 3)
+        light = light / light.mean()
+        assert abs(np.mean(light**2) - 2) < 0.2
+        assert abs(np.mean(light < 0.1) - 0.095) < 0.02
+
     def test_structure_function_scales_with_r0(self):
         """Halving r0 raises D(r) by 2^(5/3) (the r0^-5/3 dependence)."""
         key = jax.random.PRNGKey(2)
@@ -78,7 +101,7 @@ class TestVonKarmanScreen:
 
         def ensemble_d(r0):
             screens = jnp.stack(
-                [von_karman_screen(k, 256, 0.01, r0, WL, l0_m=50.0) for k in keys]
+                [von_karman_screen(k, 64, 0.01, r0, WL, l0_m=50.0) for k in keys]
             )
             _, d = _structure_function(screens, 0.01, [8])
             return d[0]
