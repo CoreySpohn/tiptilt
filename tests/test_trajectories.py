@@ -170,6 +170,11 @@ class TestCreepTrajectory:
                 rate_shape=0.0,
             )
 
+    def test_rejects_a_table_of_rates(self):
+        """Fails if rates for two histories make one table of another shape."""
+        with pytest.raises(ValueError, match="must be 1D"):
+            creep_trajectory(jnp.ones((3, 2)), times_s=jnp.arange(3.0))
+
 
 class TestComposeTrajectories:
     def test_sums_the_tables(self):
