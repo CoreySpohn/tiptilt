@@ -1,29 +1,28 @@
-"""Drifts of a wavefront: random paths of its modes, as tables for a history.
+"""Drifts of a wavefront that never settle, as tables of its modes for a history.
 
 Each builder returns the modes at some times, one row per time and one column per
-mode, for a ``WavefrontHistory`` of optixstuff, which a telescope plays:
+mode, for a ``WavefrontHistory`` of optixstuff, which a telescope plays.
+:func:`random_walk_trajectory` and :func:`creep_trajectory` cover the drift that no
+stationary law can express: variance growing in time, and one-sided creep with a
+skewed marginal. :func:`compose_trajectories` sums tables.
 
-:func:`ou_trajectory` is the exact stationary process with a covariance between the
-modes (per-mode Ornstein-Uhlenbeck, autocorrelation exactly ``exp(-lag/tau_k)`` at
-every step size). ``SpeckleProcess.draw`` of physicaloptix draws a stationary path
-from any spectrum, with modes that do not know of each other. It is a sum of lines,
-which revives at long lags, so the exact process is the right choice wherever these
-matter. :func:`random_walk_trajectory` and :func:`creep_trajectory` cover the
-non-stationary drift that no stationary spectrum can express -- variance growing in
-time, and one-sided creep with a skewed marginal -- and
-:func:`compose_trajectories` sums them into one table::
+A drift that forgets is a ``priorities.Process``, also with modes that are pushed
+together (``from_covariance``) or a spectrum with a knee (``from_knee``). It draws a
+table with ``sample``, and states the covariance of its values and of their means over
+windows::
 
     times_s = jnp.arange(0.0, 8 * 3600.0, 60.0)
+    drift = Process.from_covariance(names, covariance_nm2, memories_s)
     nm = compose_trajectories(
-        ou_trajectory(covariance_nm2, timescales_s, key=key, times_s=times_s),
+        drift.sample(key, times_s),
         creep_trajectory(rates_nm_per_s, times_s=times_s),
     )
     history = WavefrontHistory(names, times_s, nm, held="linear")
     telescope = Telescope(area_m2, history=history)
 
 Between two samples the history puts the light on a line. It is right on average at
-any step, and ``SpeckleProcess.draw`` says how fine the times have to be for one
-exposure.
+any step, and ``SpeckleProcess.draw`` of physicaloptix says how fine the times have to
+be for one exposure.
 """
 
 import equinox as eqx
@@ -160,33 +159,6 @@ def _check_covariance(covariance_nm2, name="covariance_nm2"):
         return as_float_leaf(covariance_nm2)
 
 
-def _check_timescales(timescales_s, n_modes):
-    """Broadcast per-mode decorrelation timescales to ``(m,)`` and validate.
-
-    Args:
-        timescales_s: Scalar (shared by every mode) or ``(m,)`` timescales.
-        n_modes: The number of modes the covariance carries.
-
-    Returns:
-        The timescales as a numpy array of shape ``(m,)``.
-
-    Raises:
-        ValueError: If the shape disagrees with ``n_modes`` or any timescale is
-            not strictly positive.
-    """
-    tau = np.atleast_1d(np.asarray(timescales_s, dtype=float))
-    if tau.size == 1:
-        tau = np.full(n_modes, float(tau[0]))
-    if tau.shape != (n_modes,):
-        raise ValueError(
-            f"timescales_s has shape {tau.shape}; expected a scalar or "
-            f"({n_modes},) to match the covariance"
-        )
-    if not np.all(tau > 0.0):
-        raise ValueError("timescales_s must be positive")
-    return tau
-
-
 def _check_times(times_s):
     """Validate a sample-time grid and return it as a numpy array.
 
@@ -207,213 +179,12 @@ def _check_times(times_s):
     return times
 
 
-def ou_covariance(covariance_nm2, timescales_s):
-    """The equal-time modal covariance an OU trajectory actually realizes.
-
-    Per-mode timescales and cross-mode correlation cannot both be imposed
-    freely: two processes with different spectra cannot be perfectly
-    correlated. Driving the modes with a common white noise of covariance
-    ``C`` gives the stationary covariance ``C * O`` (elementwise), where
-
-        O_kl = 2 sqrt(tau_k tau_l) / (tau_k + tau_l)
-
-    is the overlap of the two Lorentzian spectra. The DIAGONAL is untouched
-    (``O_kk = 1``), so every mode has exactly the requested variance and
-    exactly the autocorrelation ``exp(-lag/tau_k)``; only the cross terms are
-    damped, by how far apart the two timescales are (a decade of separation
-    keeps 57 percent of the correlation, two decades 20 percent). ``O`` is a
-    Gram matrix, so the product stays positive semidefinite (Schur) and the
-    process is drawable.
-
-    Use this wherever the realized covariance matters -- a PASTIS budget, a
-    moment oracle, a mode-allocation inversion -- rather than assuming the
-    trajectory delivers ``covariance_nm2`` itself.
-
-    Args:
-        covariance_nm2: Driving ``(m, m)`` modal covariance in nm^2.
-        timescales_s: Per-mode decorrelation timescale, scalar or ``(m,)``.
-
-    Returns:
-        The realized ``(m, m)`` equal-time covariance in nm^2.
-
-    Raises:
-        ValueError: If the covariance or the timescales fail validation.
-    """
-    covariance = _check_covariance(covariance_nm2)
-    tau = _check_timescales(timescales_s, covariance.shape[0])
-    return _stationary_ou_covariance(covariance, tau)
-
-
-def _stationary_ou_covariance(covariance, tau):
-    """Apply the Lorentzian spectral overlap to the driving covariance.
-
-    Args:
-        covariance: Checked driving covariance in squared coefficient units.
-        tau: Validated per-mode decorrelation timescales in seconds.
-
-    Returns:
-        Stationary covariance at the working precision of the driven modes.
-    """
-    roots = np.sqrt(tau)
-    root_ratio = np.minimum(roots[:, None], roots) / np.maximum(roots[:, None], roots)
-    overlap = like(2.0 * root_ratio / (1.0 + root_ratio**2), covariance)
-    # Preserve subnormal entries at unit overlap even on a flush-to-zero backend.
-    return jnp.where(overlap == 1.0, covariance, covariance * overlap)
-
-
-def _ou_innovation(sigma, inverse_tau):
-    """Build the innovation-covariance map for one stationary OU process.
-
-    Returns a function of the step length, closing over the stationary
-    covariance and the per-mode rates so a scan can reuse it. The factor is
-    written with ``expm1`` because ``1 - a_k a_l`` cancels to nothing for a
-    step much shorter than the timescales, which is exactly the regime a fine
-    time grid sits in.
-
-    Args:
-        sigma: Stationary ``(m, m)`` covariance (already overlap-damped).
-        inverse_tau: Per-mode rates ``1 / tau``, shape ``(m,)``.
-
-    Returns:
-        A callable mapping a step length in seconds to the ``(m, m)``
-        innovation covariance.
-    """
-    pair_rate = inverse_tau[:, None] + inverse_tau[None, :]
-
-    def innovation(step_s):
-        return sigma * -jnp.expm1(-step_s * pair_rate)
-
-    return innovation
-
-
-def ou_lag_covariance(covariance_nm2, timescales_s, lag_s):
-    """The two-time modal covariance ``Cov[eps(t), eps(t + lag)]``.
-
-    Column ``l`` of the equal-time covariance decayed by that mode's own
-    factor, ``Sigma_kl exp(-lag / tau_l)`` -- equivalently
-    ``ou_covariance(...) @ diag(rho)``. It is NOT symmetric when the modes
-    carry different timescales and the covariance is not diagonal, which is
-    the whole content of the per-mode generalization: how correlated mode
-    ``k`` now is with mode ``l`` later depends on which of the two is doing
-    the waiting.
-
-    This is the object the two-time variance forms consume, so a closed-form
-    prediction and this generator can be evaluated against the same matrix
-    instead of against two separately-derived ones. Do not symmetrize it: a
-    symmetric surrogate describes a different process.
-
-    Args:
-        covariance_nm2: Driving ``(m, m)`` modal covariance in nm^2.
-        timescales_s: Per-mode decorrelation timescale, scalar or ``(m,)``.
-        lag_s: Lag in seconds. Negative lags give the transpose.
-
-    Returns:
-        The ``(m, m)`` lag covariance in nm^2, in the convention
-        ``result[k, l] = Cov[eps_k(t), eps_l(t + lag_s)]``.
-
-    Raises:
-        ValueError: If the covariance or the timescales fail validation.
-    """
-    covariance = _check_covariance(covariance_nm2)
-    tau = _check_timescales(timescales_s, covariance.shape[0])
-    sigma = _stationary_ou_covariance(covariance, tau)
-    lag = like(lag_s, sigma)
-    decay = jnp.exp(-jnp.abs(lag) / like(tau, sigma))
-    return jnp.where(lag >= 0.0, sigma * decay[None, :], sigma * decay[:, None])
-
-
-def ou_trajectory(covariance_nm2, timescales_s, *, key, times_s):
-    """Exact stationary drift trajectory with per-mode decorrelation times.
-
-    Each mode is an Ornstein-Uhlenbeck process,
-    ``d eps_k = -eps_k dt / tau_k + noise``, driven by a white noise with
-    cross-mode covariance ``covariance_nm2``, sampled by its EXACT discrete
-    transition (the AR(1) update ``eps <- a eps + L z`` with
-    ``a_k = exp(-dt/tau_k)`` and ``L L^T = Sigma * (1 - a a^T)``). There is no
-    time-discretization error at any step size, uniform or not, and the first
-    sample is drawn from the stationary distribution, so there is no burn-in.
-
-    This is the trajectory to reach for whenever long lags matter. A finite
-    sum of cosines, as ``SpeckleProcess.draw`` of physicaloptix has, is a
-    line spectrum, which is almost-periodic: past a few decorrelation times its
-    kernel stops decaying and wanders, so decorrelation-limited quantities
-    (post-processing floors at long lags, multi-epoch scheduling gains) inherit
-    an artifact. The OU kernel is ``exp(-lag/tau_k)`` at every lag, by
-    construction. Being exactly Gaussian, it also needs no renormalization and
-    carries no excess kurtosis.
-
-    The realized equal-time covariance is :func:`ou_covariance`, NOT
-    ``covariance_nm2`` itself, whenever the timescales differ across modes;
-    the diagonal is exact either way, and :func:`ou_lag_covariance` gives the
-    two-time law. That damping is what makes the process well posed rather
-    than a limitation of this implementation: a covariance and a set of
-    per-mode timescales are not a free pair, because a stationary AR(1)
-    requires the innovation covariance ``Sigma - D_a Sigma D_a`` to stay
-    positive semidefinite. Imposing an arbitrary covariance exactly while
-    giving the modes different timescales violates that for most inputs (it
-    is not a process at all), whereas deriving the damping from the
-    timescales satisfies it by construction, for every covariance and every
-    step size.
-
-    Args:
-        covariance_nm2: Driving ``(m, m)`` real symmetric positive-semidefinite
-            modal covariance in nm^2 (equal to the realized covariance when
-            every mode shares one timescale).
-        timescales_s: Per-mode decorrelation timescale in seconds, a scalar
-            (shared) or shape ``(m,)``. This is the ``1/e`` time of the modal
-            autocorrelation, ``tau = 1 / (2 pi f_knee)`` against a Lorentzian
-            knee frequency.
-        key: A JAX PRNG key freezing the realization.
-        times_s: Strictly ascending sample times in seconds, shape ``(t,)``.
-            A non-uniform grid is exact too, at the cost of one matrix square
-            root per step (``(t, m, m)`` of work, versus one factorization
-            reused by a uniform grid).
-
-    Returns:
-        The mode-coefficient trajectory in nm, shape ``(t, m)``, ready to pass
-        to a ``WavefrontHistory`` alongside ``times_s``.
-
-    Raises:
-        ValueError: If the covariance, the timescales, or the time grid fail
-            validation.
-    """
-    covariance = _check_covariance(covariance_nm2)
-    n_modes = covariance.shape[0]
-    tau = _check_timescales(timescales_s, n_modes)
-    times = _check_times(times_s)
-
-    sigma = _stationary_ou_covariance(covariance, tau)
-    inverse_tau = like(1.0 / tau, sigma)
-    noise = jax.random.normal(key, (times.size, n_modes), dtype=sigma.dtype)
-    start = _psd_sqrt(sigma) @ noise[0]
-    if times.size == 1:
-        return start[None, :]
-
-    # Reuse a factor only for identical host intervals. Near-uniform grids
-    # retain their actual gaps without a precision-dependent uniformity test.
-    gaps, indices = np.unique(np.diff(times), return_inverse=True)
-    steps_s = like(gaps, sigma)
-    indices = jnp.asarray(indices, dtype=jnp.int32)
-    decays = jnp.exp(-steps_s[:, None] * inverse_tau)
-    innovation = _ou_innovation(sigma, inverse_tau)
-    lowers = jax.vmap(lambda dt: _psd_sqrt(innovation(dt)))(steps_s)
-
-    def advance(eps, xs):
-        index, z = xs
-        moved = decays[index] * eps + lowers[index] @ z
-        return moved, moved
-
-    _, moved = jax.lax.scan(advance, start, (indices, noise[1:]))
-    return jnp.concatenate([start[None, :], moved], axis=0)
-
-
 def random_walk_trajectory(diffusion_nm2_per_s, *, key, times_s, start_nm=None):
     """Non-stationary random-walk drift: variance growing linearly in time.
 
     Correlated Brownian increments, so the coefficient covariance at elapsed
     time ``t`` is ``diffusion_nm2_per_s * t`` and grows without bound. This is
-    the regime no stationary synthesis can represent -- a finite cosine sum has
-    bounded, time-constant variance by construction -- and it is what an
+    the regime no stationary process can represent, and it is what an
     uncontrolled thermal or mechanical mode looks like between corrections.
 
     The wavefront-control literature usually quotes drift as an rms per

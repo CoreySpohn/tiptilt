@@ -45,13 +45,10 @@ basis.
   actuators, and it says how far a command may be from the end of its path. The page
   `docs/mirror_commands.md` shows it.
 - **Aberration sources** (`speckle`, `turbulence`): paths of the modes as tables
-  for a history, and von Karman / frozen-flow screens. There is an exact per-mode
-  Ornstein-Uhlenbeck process with a covariance between the modes
-  (autocorrelation `exp(-lag/tau)` at every lag and every step size, which the
-  sum of cosines that `physicaloptix.SpeckleProcess` draws only approximates over
-  a few decorrelation times), plus the non-stationary regimes that no spectrum
-  can express at all -- a random walk whose variance grows in time, and one-sided
-  creep with a skewed marginal.
+  for a history, and von Karman / frozen-flow screens. The tables are those of drifts
+  that no spectrum can express: a random walk whose variance grows in time, and
+  one-sided creep with a skewed marginal. A drift that forgets is a
+  `priorities.Process`, whose `sample` draws such a table too.
 - **hwo_sim reader** (`hwo_sim`): `load_hwo_sim` reads an hwo_sim linear
   E-field directory (nominal field and sensitivity matrix on the dark-zone
   pixel list), `hwo_sim_star` makes it an optic for a telescope with a known
@@ -71,18 +68,33 @@ The mode-basis constructors it builds on (`zernike_basis`,
 
 ## Quick start
 
-Generate a deterministic two-mode creep trajectory without an optical path or
-external data. Rates are in nm/s; rows contain mode coefficients in nm at each
-sample time.
+Two modes that creep and also wander, without an optical path or external data. They
+are pushed together, and forget the push in 600 and in 7200 seconds. Rates are in nm/s;
+rows contain mode coefficients in nm at each sample time.
 
 ```python
+import jax
+
+jax.config.update("jax_enable_x64", True)
+
 import jax.numpy as jnp
+from priorities import Process
 
-from tiptilt import creep_trajectory
+from tiptilt import compose_trajectories, creep_trajectory
 
-times_s = jnp.array([0.0, 10.0, 20.0])
-coefficients_nm = creep_trajectory(jnp.array([0.02, -0.005]), times_s=times_s)
-print(coefficients_nm)
+times_s = jnp.arange(0.0, 3600.0, 60.0)
+push_nm2 = jnp.array([[4.0, 1.5], [1.5, 1.0]])
+drift = Process.from_covariance(("tip", "tilt"), push_nm2, [600.0, 7200.0])
+coefficients_nm = compose_trajectories(
+    creep_trajectory(jnp.array([0.02, -0.005]), times_s=times_s),
+    drift.sample(jax.random.key(0), times_s),
+)
+assert coefficients_nm.shape == (60, 2)
+
+# How the wandering part goes together now, and that of its means over an exposure.
+now_nm2 = drift.covariance([0.0])[0, :, 0]
+exposure_nm2 = drift.covariance([0.0], [1000.0])[0, :, 0]
+assert exposure_nm2[0, 0] < now_nm2[0, 0]
 ```
 
 ## Holding a dark hole on science frames
