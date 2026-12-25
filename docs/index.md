@@ -19,7 +19,8 @@ propagation engine (`physicaloptix`) deliberately leaves out:
 
 A history is a part of the telescope of a camera, so images, frames and
 laws follow it through any optic that knows its modes. Space wavefront
-control is the priority; atmospheric turbulence shares the mode basis.
+control is the priority. The screens of an atmosphere are maps of the optical path
+difference in nm, the unit of the modes.
 
 The module `tiptilt.dark_hole` closes a loop on the frames of the
 science, whatever makes them. It senses the star's field with known dithers,

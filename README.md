@@ -29,8 +29,8 @@ engine (`physicaloptix`) deliberately leaves out:
    before building the optical model. A star's field in float32 raises
    `hwoutils.precision.PrecisionError` with instructions for converting it.
 
-Space wavefront control is the priority; atmospheric turbulence shares the mode
-basis.
+Space wavefront control is the priority. The screens of an atmosphere are maps of the
+optical path difference in nm, the unit of the modes.
 
 ## What is here
 
@@ -152,11 +152,12 @@ is a line, and it matters where the line lies:
 
 1. Lay it first about `night.about(names)`.
 2. Lay it twice more, each time about the drift that the law itself found last, with a
-   width of zero. After a single pass even light, such as dust, is off by about one of
-   its errors. A planet moves by a seventh of its error.
+   width of zero. After a single pass even light, such as dust, is off by a third of its
+   error to one, and a planet by a seventh of its error.
 3. Hold the wavefront still in no fewer than 16 parts of a frame when you simulate
-   frames. Light that moves within a frame is a part of the law, and with 4 parts a
-   sixteenth of it is missing from the frames.
+   frames. The law has the light of what moves within a frame, and the frames miss what
+   moves within a part: with 4 parts a sixteenth of that light for a steady drift, and a
+   quarter for a random walk.
 
 ## Layout
 

@@ -36,6 +36,8 @@ class TestVonKarmanScreen:
     def test_structure_function_is_the_law_up_to_the_width(self, outer_m):
         """Fails if a screen lacks the part of the spectrum that is wider than itself.
 
+        It has as much along one diagonal as along the other.
+
         1000 screens of 6.4 m, along both axes, from 0.1 to 6.3 m, against the closed
         forms of Kolmogorov, and of von Karman with an outer scale of 5 m. The mean
         scatters by up to 4 percent at the widest, so the seed is part of the test.
@@ -46,7 +48,9 @@ class TestVonKarmanScreen:
         def squares(key):
             phase = von_karman_screen(key, size, dx_m, r0_m, WL, outer_m)
             phase = phase * 2 * jnp.pi / WL
-            return jnp.stack(
+            across = phase[32:, 32:] - phase[:-32, :-32]
+            other = phase[32:, :-32] - phase[:-32, 32:]
+            even = jnp.stack(
                 [
                     (
                         jnp.mean((phase[:, g:] - phase[:, :-g]) ** 2)
@@ -56,9 +60,12 @@ class TestVonKarmanScreen:
                     for g in gaps
                 ]
             )
+            return even, jnp.array([jnp.mean(across**2), jnp.mean(other**2)])
 
         keys = jax.random.split(jax.random.key(0), 1000)
-        found = jnp.mean(jax.lax.map(squares, keys), axis=0)
+        even, diagonals = jax.lax.map(squares, keys)
+        found, (one, two) = jnp.mean(even, axis=0), jnp.mean(diagonals, axis=0)
+        np.testing.assert_allclose(one, two, rtol=0.15)
         r = gaps * dx_m
         law = 6.88 * (r / r0_m) ** (5 / 3)
         if outer_m is not None:

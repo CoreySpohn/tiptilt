@@ -13,7 +13,8 @@ pytestmark = pytest.mark.float64_only(reason="wavefront sensing for control")
 
 
 def test_probes_have_their_size_under_the_light():
-    """Fails if a cell without light counts toward the size of a probe.
+    """Fails if a cell without light counts toward the size of a probe, or if all probes
+    are one.
 
     Two maps of 1 and 3 nm under the light, and of 1e200 nm in the dark, whose square
     overflows. Without a pupil every cell counts alike.
@@ -22,6 +23,7 @@ def test_probes_have_their_size_under_the_light():
     near = jnp.array([[[1.0, -1.0], [1.0, 0.0]], [[3.0, 3.0], [-3.0, 0.0]]])
     basis = ModeBasis(jnp.where(light > 0, near, 1e200), jnp.zeros(2))
     probes = jnp.stack(probe_set(basis, amplitude_nm=2.0, light=light))
+    assert np.linalg.matrix_rank(probes) == 2
     maps = np.tensordot(probes, near, axes=1)
     np.testing.assert_allclose(np.mean(maps**2, axis=(1, 2)), 3 / 4 * 4.0, rtol=1e-12)
     even = ModeBasis(jnp.ones((1, 2, 2)), jnp.zeros(1))

@@ -21,10 +21,12 @@ four modes of a mirror and one mode that drifts.
 ```python
 import jax
 import jax.numpy as jnp
+from hwoutils.precision import enable_x64
 from optixstuff.star_field import StarField
 
 from tiptilt import CommandPath
 
+enable_x64()  # a star's field needs 64 bits
 keys = jax.random.split(jax.random.key(0), 3)
 mirror = ("dm0", "dm1", "dm2", "dm3")
 answer = 30.0 * jax.random.normal(keys[0], (4, 1, 6, 6), complex)  # per nm
