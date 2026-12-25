@@ -30,7 +30,7 @@ _RINGS, _DIRECTIONS = 48, 12
 
 
 def _flow(key, npix, dx_m, r0_m, wavelength_nm, l0_m, moved_px):
-    """OPD in nm of one pattern after it has moved by each ``(x, y)`` of ``moved_px``."""
+    """OPD in nm of one pattern, moved by each ``(x, y)`` of ``moved_px``."""
     moved_px = np.asarray(moved_px, float)
     # The fast waves come back after this many samples, which no window sees.
     nx, ny = (3 * npix + math.ceil(np.ptp(way)) for way in moved_px.T)
