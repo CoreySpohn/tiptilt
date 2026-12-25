@@ -17,6 +17,14 @@ def test_tiny_indefinite_block_is_rejected():
     invalid = 1e-12 * np.array([[1, 2], [2, 1]])
     with pytest.raises(ValueError, match="semidefinite"):
         random_walk_trajectory(invalid, key=jax.random.PRNGKey(0), times_s=[0, 1])
+    for wrong, message in (
+        (np.diag([1.0, np.nan]), "must be finite"),
+        (np.ones((1, 2)), "square"),
+        (np.eye(2) * 1j, "must be real"),
+        (jnp.eye(2) * 1j, "must be real"),
+    ):
+        with pytest.raises(ValueError, match=message):
+            random_walk_trajectory(wrong, key=jax.random.PRNGKey(0), times_s=[0, 1])
 
 
 @pytest.mark.parametrize("compiled", [False, True])

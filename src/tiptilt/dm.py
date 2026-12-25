@@ -259,24 +259,23 @@ class ActuatorDM(PhaseScreen):
 
     By default the mirror is ideal: the surface is the influence-function
     sum of the commanded strokes. The optional hardware fields make it realize
-    its command imperfectly, as every driver, estimator and ``jacfwd``-built
-    Jacobian sees it (the ``isinstance`` seams see a ``PhaseScreen``)::
+    its command imperfectly, in images and in Jacobians alike::
 
         realized = gains * quantize(command) + offsets
 
     - ``dac_step_nm``: DAC least-significant-bit quantization (straight-
       through gradient, so model Jacobians keep the ideal slope while every
-      image sees the staircase). Probe amplitudes must exceed the step or
-      pairwise probing loses its signal -- real hardware physics.
+      image sees the staircase). Probe amplitudes must exceed the step, or
+      pairwise probing loses its signal.
     - ``actuator_gains``: per-actuator response (1 = perfect, 0 = dead).
       Gains flow into ``jacfwd`` Jacobians, so the model is gain-CALIBRATED:
       dead columns vanish and Tikhonov-regularized control works around
-      them. An uncalibrated (model does not know) device needs a model-path
-      vs truth-path split, which is a driver seam, not a device property.
+      them. For a mirror whose gains the model does not know, make the frames
+      with one mirror and the model with another.
     - ``actuator_offsets_nm``: additive surface offsets; a stuck actuator is
       gain 0 plus its stuck value here.
-    - ``stroke_limit_nm``: per-actuator OPD limit applied by :meth:`clip`; pass
-      it as the harness ``stroke_cap_nm`` to enforce it inside a loop.
+    - ``stroke_limit_nm``: per-actuator OPD limit. Only :meth:`clip` applies it, so
+      a loop has to clip its commands. The surface does not.
 
     Attributes:
         basis: The ``ActuatorLattice`` (its ``coeffs`` are the command).

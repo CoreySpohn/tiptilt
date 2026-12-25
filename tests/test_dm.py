@@ -171,14 +171,19 @@ class TestActuatorLattice:
         lattice = ActuatorLattice.build(PixelGrid.pupil(16), n_across=4, pitch=0.2)
         with pytest.raises(ValueError, match="does not match grid"):
             ActuatorDM(lattice, PixelGrid.pupil(32), wavelength_nm=WL)
-        with pytest.raises(ValueError, match="coupling"):
-            ActuatorLattice.build(
-                PixelGrid.pupil(16), n_across=4, pitch=0.2, coupling=1.5
-            )
+        for coupling in (0.0, 1.0, 1.5):
+            with pytest.raises(ValueError, match="coupling"):
+                ActuatorLattice.build(
+                    PixelGrid.pupil(16), n_across=4, pitch=0.2, coupling=coupling
+                )
         with pytest.raises(ValueError, match="pitch"):
             ActuatorLattice.build(PixelGrid.pupil(16), n_across=4, pitch=0.0)
         with pytest.raises(ValueError, match="pitch"):
             ActuatorLattice.build(PixelGrid.pupil(16), n_across=4, pitch=np.nan)
+        step = PixelGrid.pupil(16).step
+        turned = replace(PixelGrid.pupil(16), basis=((step, 0.1 * step), (0.0, step)))
+        with pytest.raises(ValueError, match="axis-aligned"):
+            ActuatorLattice.build(turned, n_across=4, pitch=0.2)
 
 
 @pytest.mark.float64_only(reason="wavefront control")
@@ -336,6 +341,13 @@ class TestActuatorDMHardware:
         np.testing.assert_array_equal(
             np.asarray(device.centers), np.asarray(device.basis.centers)
         )
+        # The one actuator of a small lattice off the axis is where it was put.
+        grid = PixelGrid.pupil(20)
+        aside = ActuatorLattice.build(grid, n_across=1, pitch=0.1, center=(0.2, -0.1))
+        np.testing.assert_array_equal(aside.centers, [[0.2, -0.1]])
+        row, column = np.divmod(np.argmax(aside.surface(jnp.ones(1))), 20)
+        x, y = grid.coordinates()
+        assert abs(x[row, column] - 0.2) < 0.03 and abs(y[row, column] + 0.1) < 0.03
 
     def test_validation_errors(self):
         with pytest.raises(ValueError, match="dac_step_nm"):
@@ -441,9 +453,10 @@ class TestInfluenceBasisMethod:
         """Fails if the basis accepts a grid with a shifted optical axis."""
         grid = PixelGrid.pupil(16)
         lattice = ActuatorLattice.build(grid, n_across=4, pitch=0.2)
-        shifted = replace(grid, center_x=grid.center_x + 0.5)
-        with pytest.raises(ValueError, match="center"):
-            lattice.influence_basis(shifted)
+        for axis in ("center_x", "center_y"):
+            shifted = replace(grid, **{axis: getattr(grid, axis) + 0.5})
+            with pytest.raises(ValueError, match="center"):
+                lattice.influence_basis(shifted)
 
 
 class TestActuatorDMSeams:

@@ -9,9 +9,10 @@ Two sums make a screen. Waves that fit into a square of three times its width ar
 of a Fourier transform, one for each cell of the plane of frequencies. So the halo of an
 image has a speckle in every lambda/D. The slower waves, most of the spectrum, are even
 in the logarithm of the frequency. They bring the structure function to the Kolmogorov
-law ``6.88 (r/r0)^(5/3)`` from one sample to the width of the screen, of which the
-transform alone has 0.8 to 0.3. Frozen flow reads the same waves farther upwind, the
-standard Taylor-hypothesis model of a boiling wavefront. Screens are delivered as OPD
+law ``6.88 (r/r0)^(5/3)`` within 3 percent, from one sample to the width of the screen.
+The transform alone has 0.8 to 0.3 of it. Frozen flow reads the same waves farther
+upwind: by the hypothesis of Taylor the pattern moves and does not change (it does not
+boil). Screens are delivered as OPD
 maps in nanometers, the same unit contract a ``physicaloptix.PhaseScreen`` and the mode
 bases carry, so turbulence rides the same propagation and control path as the space
 case.

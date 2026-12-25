@@ -102,9 +102,14 @@ def test_a_short_path_says_what_it_misses():
     settled = bound < 1e-2 * size
     assert settled[-1] and not settled[0]
     np.testing.assert_allclose(near[settled], ends[settled], atol=1e-2 * size.max())
-    with pytest.raises(RuntimeError, match="too few steps"):
-        short.at_ridge(ridges[0])
+    share = bound[0] / size[0]
+    short.at_ridge(ridges[0], rtol=1.1 * share)
+    for limit in ({}, {"rtol": 0.9 * share}):
+        with pytest.raises(RuntimeError, match="too few steps"):
+            short.at_ridge(ridges[0], **limit)
     full.at_ridge(ridges[0])
+    with pytest.raises(RuntimeError, match="too few steps"):
+        full.at_ridge(-ridges[0])
 
     assert full.least_light < short.least_light < np.sum(field**2)
     np.testing.assert_allclose(
