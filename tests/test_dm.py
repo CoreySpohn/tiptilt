@@ -177,6 +177,8 @@ class TestActuatorLattice:
             )
         with pytest.raises(ValueError, match="pitch"):
             ActuatorLattice.build(PixelGrid.pupil(16), n_across=4, pitch=0.0)
+        with pytest.raises(ValueError, match="pitch"):
+            ActuatorLattice.build(PixelGrid.pupil(16), n_across=4, pitch=np.nan)
 
 
 @pytest.mark.float64_only(reason="wavefront control")
