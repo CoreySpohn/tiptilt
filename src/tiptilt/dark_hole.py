@@ -138,7 +138,15 @@ def sense_field(
     probes left 1 to 3 percent of the light unknown, and 0.6 at 10 to 30 percent.
 
     Args:
-        star: What is known of the field before the frames, with one copy.
+        star: What is known of the field before the frames, with one copy. A camera
+            (``coronagraphoto.night.star_field``) gives four places in each pixel, and
+            more for wavelengths and for a star with a size. In a narrow band and small
+            pixels these are nearly alike and make one field::
+
+                def one_field(nm):
+                    copies = field_of(nm)
+                    return copies.sum(axis=0, keepdims=True) / len(copies) ** 0.5
+
         data: Electrons, shape ``(K, ny, nx)``.
         status: Status words of the data, as in ``hwoutils.status``.
         variance: Variance of the data, one for each value or for each pixel. Take it
@@ -161,7 +169,12 @@ def sense_field(
     require_float64("sense_field", data, variance, probes)
     shape = data.shape[1:]
     if star.field.shape != (1, *shape):
-        raise ValueError(f"expected a field of one copy {shape}: {star.field.shape}")
+        raise ValueError(
+            f"sense_field finds one field in each pixel of {shape}, and the field of "
+            f"the star has the shape {star.field.shape}. Copies that are nearly alike, "
+            "such as four places in a small pixel, make one field: their sum along the "
+            "first axis, which stays, over the root of their number"
+        )
     prior = Gaussian(("re", "im"), jnp.zeros(2), jnp.eye(2))
     status, variance = (jnp.broadcast_to(x, data.shape) for x in (status, variance))
     sd = jnp.broadcast_to(as_float_leaf(sd), shape)
