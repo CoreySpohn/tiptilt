@@ -279,7 +279,7 @@ class DarkHoleLoop(eqx.Module):
         """Solve for the held gain: :func:`conjugate` of the field of each mode.
 
         The arguments are the attributes, and the ``ridge`` of the gain, in electrons
-        per second and nm squared. The pixels of the ``hole`` count alike in the gain,
+        per second for each nm squared. The pixels of the ``hole`` count alike in the gain,
         and the others not at all.
         """
         linear = star.held()

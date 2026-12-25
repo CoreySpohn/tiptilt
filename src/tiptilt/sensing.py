@@ -22,8 +22,7 @@ def probe_set(basis, *, amplitude_nm, light, n_probes=3, seed=0):
     the whole controllable region, and several probes give the per-pixel
     quadrature diversity an estimate needs (``n_probes >= 2``, three or more
     to condition the inverse). This is the simplest probe that covers an annular
-    dark hole uniformly; localized sinc probes (Give'on 2011) are a later
-    signal-to-noise refinement.
+    dark hole uniformly. The sinc probes of Give'on 2011 are not here.
 
     Args:
         basis: The deformable mirror's ``ModeBasis`` (its ``B`` sets the OPD

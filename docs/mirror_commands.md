@@ -19,10 +19,12 @@ roots of electrons per second, with four modes of a mirror and one mode that dri
 ```python
 import jax
 import jax.numpy as jnp
+from hwoutils.precision import enable_x64
 from optixstuff.star_field import StarField
 
 from tiptilt import CommandPath
 
+enable_x64()  # a star's field needs 64 bits
 keys = jax.random.split(jax.random.key(0), 3)
 mirror = ("dm0", "dm1", "dm2", "dm3")
 answer = 30.0 * jax.random.normal(keys[0], (4, 1, 6, 6), complex)  # per nm
@@ -137,21 +139,7 @@ modes from the channel that senses, and take away the field that they make in al
 give the channels that do not sense a weight of zero. An error that only the sensing channel
 has is taken for the drift and goes into the others.
 
-## What replaced the older controllers and estimators
-
-| Before | Now |
-|---|---|
-| `EFCController` | `CommandPath.build(star, field, names, weights).at_ridge(ridge)`, times your gain |
-| `MatrixFreeEFCController` | the same. The path never forms a matrix |
-| `StrokeMinController` | `CommandPath.for_light(light)`, in the unit of the weighted square of the field, where the target was a weighted mean |
-| `PredictiveController` | the field of the drift after `Process.advance`, as above, or `field + alpha * (field - last)` by hand |
-| `FeedForwardController`, `shared_dm_command` | a `StarField` with all channels and a weight for each |
-| `DarkZoneModel` | `StarField.linearize(function, names, point_nm)`, with the hole as `weights` |
-| `MultiChannelModel` | `StarField.from_table`, or a function that stacks the channels |
-| `AbstractController` | nothing: a command is a function of the field |
-| `pairwise_estimate` | `Gaussian.given`, as above, or `sense_field` on raw frames |
-| `KalmanFieldEstimator` | `Gaussian.given` after each pair, and `wait` between them |
-| `zwfs_reconstruct` | `Gaussian.given` with the matrix of `lowfs_calibrate` |
+## Derivatives
 
 `tiptilt.dark_hole.conjugate` gives the command at one ridge too. Use it for derivatives
 in the field, the weights or the optic, which the path refuses.
