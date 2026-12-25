@@ -22,8 +22,10 @@ classical pair of probes.
 
 **What it leaves out** is of second order in the drift that is not predicted, and does
 not cancel between frames as far as the drift moves from one to the next. So the dithers
-have to be bright enough. Where they had 0.4, 0.1 and 0.02 times the light of the open
-drift, errors were 1.01, 1.05 and 1.4 times what the loop believed.
+have to be bright enough. With frames of 900 s and a drift that forgets in 2e5 s a
+fiftieth of the light of the open drift was. For one that forgets in 2e4 s, errors were
+1.0 to 1.1 times what the loop believed with twice that light, and 1.1 to 2.9 times with
+0.4 of it, because a few nights were far off.
 
 Units: fields are in roots of recorded electrons per second, so ``|field|**2`` summed
 over copies and times the length of a frame is the starlight in a pixel. Modes are in
@@ -219,7 +221,7 @@ class Held(eqx.Module):
         A command and the drift that it cancels are both large, and the light is that of
         their sum. So a law of these frames has to start from both. It is a start: lay
         the line twice more, about the mean that the law finds and with no width. After
-        one pass, even light is off by about one of its errors.
+        one pass, even light is off by a third of its error to one.
 
         Args:
             identities: Names of the exposures, in the order of time.
@@ -279,8 +281,8 @@ class DarkHoleLoop(eqx.Module):
         """Solve for the held gain: :func:`conjugate` of the field of each mode.
 
         The arguments are the attributes, and the ``ridge`` of the gain, in electrons
-        per second and nm squared. The pixels of the ``hole`` count alike in the gain,
-        and the others not at all.
+        per second for each nm squared. The pixels of the ``hole`` count alike in the
+        gain, and the others not at all.
         """
         linear = star.held()
 

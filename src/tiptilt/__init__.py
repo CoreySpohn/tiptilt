@@ -15,7 +15,8 @@ program that the propagation engine deliberately does not:
 
 A history is a part of the telescope of a camera, so images, frames and laws
 follow it through any optic that knows its modes. Space wavefront control is the
-priority; atmospheric turbulence shares the mode basis.
+priority. The screens of an atmosphere are maps of the optical path difference in nm,
+the unit of the modes.
 
 Named for tip and tilt, the humblest wavefront correction.
 """
