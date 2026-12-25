@@ -877,7 +877,7 @@ def test_what_a_loop_refuses():
         replace(loop, passes=0)
     colors = StarField.from_table(mirror, jnp.zeros(3), *_two_colors(star, mirror))
     frames = jnp.ones((3, 6, 6))
-    with pytest.raises(ValueError, match="a field of one copy"):
+    with pytest.raises(ValueError, match="finds one field in each pixel"):
         sense_field(colors, frames, 0, 1.0, 1j * frames, 1.0, frame_s=1, sensed_on=())
 
 
