@@ -232,6 +232,10 @@ print(f"one mirror: {contrast(alone):.1e}, two mirrors: {level:.1e}")
 assert contrast(alone) > 3 * level
 ```
 
+That number can be worked out on paper. A path of 1 nm is a phase of $2\pi/550 = 0.0114$ at 550 nm, and the amplitude is wrong by
+0.002. Light goes with the square, so the amplitude alone makes $(0.002/0.0114)^2 = 0.031$ of the light of both: 0.031 times 5.6e-7 is
+1.7e-8. One mirror has taken away the phase, and the rest is what it leaves.
+
 One mirror darkens one *side* of the star, where it needs to be right in half of the places only. Give the pixels of the other side
 a weight of zero to see it.
 
