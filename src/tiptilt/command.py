@@ -230,8 +230,9 @@ class CommandPath(eqx.Module):
 
         ends = jax.lax.fori_loop(0, 60, halve, (jnp.log(low), jnp.log(high)))
         ridge = jnp.exp(ends[0])
-        # A last step along the slope, which also carries the derivative.
-        ridge = ridge - (self.light(ridge) - light) / jax.grad(self.light)(ridge)
+        # Each last step along the slope also carries one more order of derivatives.
+        for _ in range(2):
+            ridge = ridge - (self.light(ridge) - light) / jax.grad(self.light)(ridge)
         return jnp.where(met, jnp.inf, ridge)
 
     def for_light(self, light, *, rtol=1e-2) -> Array:

@@ -142,6 +142,22 @@ def test_a_field_that_is_dark_enough_needs_no_command():
         jax.grad(lambda x: jnp.sum(path(x).at_ridge(1.0)))(field)
 
 
+def test_unit_response_curvature():
+    """Fails if inverting the light loses the curvature.
+
+    One mode of unit response has command sqrt(light) - 1 and ridge
+    sqrt(light) / (1 - sqrt(light)). Allow 32 roundings in the inverse.
+    """
+    path = CommandPath.from_map(lambda c: c, jnp.ones(1), 1)
+    light = jnp.asarray(0.25)
+
+    def command(y):
+        return path.for_light(y)[0]
+
+    found = [jax.hessian(command)(light), jax.hessian(path.ridge_for)(light)]
+    np.testing.assert_allclose(found, [-2, 8], rtol=64 * jnp.finfo(light.dtype).eps)
+
+
 def test_single_precision_keeps_three_digits():
     """Fails if a small ridge loses its digits, as it does in normal equations.
 
