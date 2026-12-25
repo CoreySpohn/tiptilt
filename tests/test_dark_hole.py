@@ -295,17 +295,19 @@ def test_pairs_of_probes_give_the_classical_estimate():
     np.testing.assert_array_equal(words, 0)
     np.testing.assert_allclose(unchanged.field, star.field, atol=1e-7)
     np.testing.assert_allclose(unchanged.error[0, 0, 0, 0], np.sqrt(2) * 1e4, rtol=1e-6)
-    # One pixel is known before, and another one has no valid variance.
+    # One pixel is known before, another one has no valid variance. A third one has a
+    # broken value in one of its frames, and then the others say nothing either.
     star = replace(star, field=jnp.full((1, 3, 4), 2.0 + 1j))
     sd = jnp.full((3, 4), 1e3).at[1, 1].set(1e-9)
     noise = jnp.ones((3, 4)).at[2, 2].set(0.0)
-    parts = seen, 0, noise, three, sd
+    parts = seen.at[1, 0, 3].set(jnp.inf), 0, noise, three, sd
     found, status = sense_field(star, *parts, frame_s=1.0, sensed_on=())
-    wanted = field.at[jnp.array([1, 2]), jnp.array([1, 2])].set(2 + 1j)
+    wanted = field.at[jnp.array([1, 2, 0]), jnp.array([1, 2, 3])].set(2 + 1j)
     np.testing.assert_allclose(found.field[0], wanted, rtol=1e-5, atol=1e-7)
-    np.testing.assert_allclose(found.error[10, 0, 2, 2], 1e3 * 2**0.5)
+    for at in ((10, 0, 2, 2), (3, 0, 0, 3)):
+        np.testing.assert_allclose(found.error[at], 1e3 * 2**0.5)
     refused = np.zeros((3, 4), int)
-    refused[2, 2] = INVALID_VARIANCE
+    refused[2, 2], refused[0, 3] = INVALID_VARIANCE, NONFINITE
     np.testing.assert_array_equal(status, refused)
 
 
@@ -732,6 +734,42 @@ def _small(tau_s=2e4, settle_s=None):
     )
 
 
+def test_a_step_is_the_filter_by_hand():
+    """Fails if a step weighs its frames by another noise than that of their light.
+
+    The noise is that of the expected light, of the drift that is not known and of the
+    other electrons. The light that both frames share takes their sum, so the
+    difference of the frames of each pixel is left. Three passes, each about the last.
+    """
+    loop, rng = _small(), np.random.default_rng(3)
+    ahead = loop.predict(loop.drift.stationary(), [GAP_S, GAP_S])
+    commands = loop.control(ahead, 0.01 * rng.normal(size=(2, 3)))
+    data = rng.normal(900.0, 30.0, (2, 6, 6))
+    words = jnp.zeros((2, 6, 6), int)
+    found, why = eqx.filter_jit(DarkHoleLoop.sense)(loop, ahead, commands, data, words)
+    assert why == 0
+
+    windows = ["0:ripple", "1:ripple"]
+    prior, inside = ahead.select(windows), np.asarray(loop.hole)
+    root = np.sqrt(FRAME_S)
+    answers = root * np.asarray(loop.star.answers(loop.star.names))[:, 0][:, inside]
+    still = root * np.asarray(loop.star.field)[0][inside] + commands @ answers[:3]
+    start, cov = np.asarray(prior.mean), np.asarray(prior.root @ prior.root.T)
+    price, mean = np.linalg.inv(cov), start
+    for _ in range(3):
+        field = still + mean[:, None] * answers[3]
+        slope = 2 * (field.conj() * answers[3]).real
+        noise = np.abs(field) ** 2 + np.outer(np.diag(cov), np.abs(answers[3]) ** 2)
+        line = np.abs(field) ** 2 - slope * mean[:, None]
+        rows, weight = np.stack([slope[0], -slope[1]]), 1 / np.sum(noise + 5.0, axis=0)
+        seen = np.subtract(*(data[:, inside] - line))
+        cov = np.linalg.inv(price + weight * rows @ rows.T)
+        mean = cov @ (price @ start + rows @ (weight * seen))
+    after = found.select(windows)
+    np.testing.assert_allclose(after.mean, mean, rtol=1e-6)
+    np.testing.assert_allclose(after.root @ after.root.T, cov, rtol=1e-6)
+
+
 def test_a_refused_step_keeps_the_prediction():
     """Fails if a step without a use changes a belief, a derivative or a gap.
 
@@ -770,8 +808,10 @@ def test_a_refused_step_keeps_the_prediction():
 def test_a_loop_holds_the_states_of_a_smooth_drift():
     """Fails if the mirror is commanded from a lead of the drive, or a lead is dropped.
 
-    With a settling time far below a frame the mode follows at once, and the loop has
-    to do what it does without one. It holds the leads all the same.
+    What the loop hands on about its windows keeps each window's own mean and widths,
+    and each step begins after its own gap: a long one before the first. With a settling
+    time far below a frame the mode follows at once, and the loop has to do what it does
+    without one. It holds the leads all the same.
     """
 
     def look(clock_s, command, key):
@@ -783,18 +823,34 @@ def test_a_loop_holds_the_states_of_a_smooth_drift():
         dithers = 0.01 * jax.random.normal(jax.random.key(0), (2, 4, 3))
         start = look, 0.0, loop.drift.stationary()
         _, belief, night = loop.hold(
-            *start, dithers, jax.random.key(1), first_gap_s=GAP_S
+            *start, dithers, jax.random.key(1), first_gap_s=5000.0
         )
         return belief, night
 
     (rough, plain), (smooth, led) = held(None), held([1e-6])
+    loop, sense = _small(), eqx.filter_jit(DarkHoleLoop.sense)
+    known, gaps_s = loop.drift.stationary(), [5000.0, *[GAP_S] * 7]
+    for step in range(2):
+        ahead = loop.predict(known, gaps_s[4 * step : 4 * step + 4])
+        data, words = plain.frames.data[step], plain.frames.status[step]
+        after, _ = sense(loop, ahead, plain.command_nm[step], data, words)
+        known = after.select(loop.drift.states)
+    np.testing.assert_allclose(known.mean, rough.mean, rtol=1e-9)
     assert led.states == smooth.names == ("ripple", "ripple:lead")
-    assert (
-        led.about(["a", "b", "c", "d", "e", "f", "g", "h"]).names[1] == "a:ripple:lead"
-    )
+    about, roots = led.about("abcdefgh"), led.root_nm.reshape(8, 2, -1)
+    assert about.names[1] == "a:ripple:lead"
+    np.testing.assert_array_equal(about.mean, led.drift_nm.ravel())
+    for k, root in enumerate(roots):
+        window = about.select([f"{'abcdefgh'[k]}:{state}" for state in led.states]).root
+        np.testing.assert_allclose(window @ window.T, root @ root.T, atol=1e-15)
     np.testing.assert_allclose(led.command_nm, plain.command_nm, rtol=1e-6)
     np.testing.assert_allclose(led.drift_nm[..., 0], plain.drift_nm[..., 0], rtol=1e-6)
     np.testing.assert_allclose(smooth.mean[:1], rough.mean, rtol=1e-6)
+
+
+def _two_colors(star, names):
+    """Return the field of a star, and its answers, at two wavelengths alike."""
+    return jnp.repeat(star.field, 2, 0), jnp.repeat(star.answers(names), 2, 1)
 
 
 def test_what_a_loop_refuses():
@@ -810,11 +866,19 @@ def test_what_a_loop_refuses():
         hold(jnp.zeros((3, 1, 3)))
     with pytest.raises(ValueError, match="expected a gain"):
         replace(loop, held=Wavefront(("dm0",), [0.0]))
+    with pytest.raises(ValueError, match="a known command"):
+        replace(loop, held=Wavefront(mirror, jnp.zeros(3), jnp.eye(3)))
     with pytest.raises(ValueError, match="repeat"):
         conjugate(star, star.field, ("dm0", "dm0"), 1.0)
     with pytest.raises(RuntimeError, match="ridge has to be positive"):
         conjugate(star, star.field, mirror, 0.0, loop.hole)
     conjugate(star, star.field, mirror, 0.0)
+    with pytest.raises(ValueError, match="a step needs one pass"):
+        replace(loop, passes=0)
+    colors = StarField.from_table(mirror, jnp.zeros(3), *_two_colors(star, mirror))
+    frames = jnp.ones((3, 6, 6))
+    with pytest.raises(ValueError, match="a field of one copy"):
+        sense_field(colors, frames, 0, 1.0, 1j * frames, 1.0, frame_s=1, sensed_on=())
 
 
 @pytest.mark.medium(reason="the law of eight exposures, expanded three times")
