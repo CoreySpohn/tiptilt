@@ -221,7 +221,7 @@ class Held(eqx.Module):
         A command and the drift that it cancels are both large, and the light is that of
         their sum. So a law of these frames has to start from both. It is a start: lay
         the line twice more, about the mean that the law finds and with no width. After
-        one pass, even light is off by about one of its errors.
+        one pass, even light is off by a third of its error to one.
 
         Args:
             identities: Names of the exposures, in the order of time.
