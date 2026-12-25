@@ -8,7 +8,6 @@ from hwoutils.numerics import COARSEST, eps
 
 from tiptilt.speckle import (
     _psd_sqrt,
-    ou_covariance,
     random_walk_trajectory,
 )
 
@@ -35,7 +34,7 @@ def test_covariance_boundary_uses_common_resolution(compiled, kind):
     """
 
     def evaluate(matrix):
-        return ou_covariance(matrix, 1.0)
+        return random_walk_trajectory(matrix, key=jax.random.key(0), times_s=[0, 1])
 
     array_read = jax.jit(evaluate) if compiled else evaluate
 
@@ -89,7 +88,9 @@ def test_subnormal_indefinite_covariance_is_rejected(precision):
         * np.finfo(precision).smallest_subnormal
     )
     with pytest.raises(ValueError, match="semidefinite"):
-        ou_covariance(jnp.asarray(matrix), 1.0)
+        random_walk_trajectory(
+            jnp.asarray(matrix), key=jax.random.key(0), times_s=[0, 1]
+        )
 
 
 def test_compiled_single_sample_walk_checks_its_diffusion():

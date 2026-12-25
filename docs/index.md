@@ -36,7 +36,8 @@ an exposure. Not run here, because the covariance and the telescope are yours:
 
 ```python notest
 times_s = jnp.arange(0.0, 8 * 3600.0, 60.0)
-nm = ou_trajectory(covariance_nm2, timescales_s, key=key, times_s=times_s)
+drift = Process.from_covariance(names, covariance_nm2, memories_s)  # of priorities
+nm = drift.sample(key, times_s)
 history = WavefrontHistory(names, times_s, nm, held="linear")
 telescope = Telescope(area_m2, history=history)
 ```
