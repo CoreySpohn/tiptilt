@@ -61,10 +61,15 @@ def _draw(key, npix, period, dx_m, r0_m, l0_m, moved_px):
     middle[0, 0] = 1.0
     inside, share = np.polynomial.legendre.leggauss(2)
     sides = list(zip(inside / 2, share / 2, strict=True))
+    # The zero cell is long and narrow on a long wind track. Use a
+    # circular low-frequency band resolved in both directions instead
+    # of assigning whole strips of oblique waves to an axis.
+    high = 2 / min(nx, ny) if nx != ny else 1 / math.sqrt(math.pi * nx * ny)
     total = 0.0
-    for (u, wide), (v, high) in itertools.product(sides, sides):
+    for (u, wide), (v, height) in itertools.product(sides, sides):
         f_squared = (fx + u / nx) ** 2 + (fy[:, None] + v / ny) ** 2
-        total = total + wide * high * f_squared / middle * power(f_squared)
+        share = wide * height * (f_squared >= high**2)
+        total = total + share * f_squared / middle * power(f_squared)
     for a, b in ((-1, 0), (1, 0), (0, -1), (0, 1)):
         total = total + power((fx + a) ** 2 + (fy[:, None] + b) ** 2)
     each = jnp.sqrt(total * (nx * ny)).at[0, 0].set(0.0)
@@ -72,9 +77,9 @@ def _draw(key, npix, period, dx_m, r0_m, l0_m, moved_px):
     real, imag = jax.random.normal(fast_key, (2, ny, nx))
     fast = (real + 1j * imag) * each / dx_m
 
-    # The slow waves fill the cell around zero, a disk of its area. Each has a random
+    # The slow waves fill the low-frequency disk. Each has a random
     # place in a ring and a sector, so that the mean over many screens is the integral.
-    low, high = 1e-7 / npix, 1 / math.sqrt(math.pi * nx * ny)  # waves a sample
+    low = 1e-7 / npix  # waves a sample
     width = math.log(high / low) / _RINGS
     rings, sectors = jax.random.uniform(places, (2, _RINGS, _DIRECTIONS))
     f = low * jnp.exp(width * (jnp.arange(_RINGS)[:, None] + rings))

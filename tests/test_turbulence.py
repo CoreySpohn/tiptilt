@@ -145,3 +145,24 @@ def test_kolmogorov_slope():
     np.testing.assert_allclose(
         jax.grad(sample)(0.2), -5 * sample(0.2) / (6 * 0.2), rtol=2e-5
     )
+
+
+@pytest.mark.medium(reason="1024 independent frozen screens with a long wind")
+def test_long_wind_preserves_transverse_structure():
+    """Fails if lengthening the path removes power across the wind.
+
+    The Kolmogorov structure at seven samples has at most sqrt(2/1024)
+    relative standard error. Allow four standard errors with a fixed seed.
+    """
+    keys = jax.random.split(jax.random.key(0), 1024)
+
+    def across(key):
+        screens = frozen_flow_sequence(
+            key, 8, 0.1, 0.15, WL, n_frames=2, shift_px=(192, 0)
+        )
+        phase = screens[0] * (2 * jnp.pi / WL)
+        return jnp.mean((phase[-1] - phase[0]) ** 2)
+
+    measured = jax.lax.map(across, keys).mean()
+    expected = 6.88 * (0.7 / 0.15) ** (5 / 3)
+    np.testing.assert_allclose(measured, expected, rtol=4 * np.sqrt(2 / len(keys)))
