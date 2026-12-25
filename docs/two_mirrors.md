@@ -1,8 +1,8 @@
 # A dark hole with two mirrors
 
 A telescope mirror is never quite the shape that it should be. An error of one nanometer, a two
-hundredth of a wave, sends some of the starlight past the coronagraph, and there it lies as speckles a
-thousand times brighter than an Earth. Two small mirrors that can be bent take that light away again. To
+hundredth of a wave, sends some of the starlight past the coronagraph, and there it lies as speckles
+thousands of times brighter than an Earth. Two small mirrors that can be bent take that light away again. To
 do so they have to know the *field* of the starlight, and a detector shows its square alone.
 
 This page goes through one such correction, with everything in it:
@@ -14,8 +14,9 @@ This page goes through one such correction, with everything in it:
 
 ## Two mirrors in front of a coronagraph
 
-The telescope has seven segments. Behind it come a vortex mask and a round stop, drawn on 64 samples to keep this page
-quick. How such a design is made is on a [page of its own](https://coronagraphoto.readthedocs.io/en/latest/how-to/draw_your_own_coronagraph.html).
+The telescope is round and 6 m wide. Behind it come a vortex mask and a round stop, drawn on 64 samples to keep this page
+quick. How such a design is made, also for a mirror with segments, is on a
+[page of its own](https://coronagraphoto.readthedocs.io/en/latest/how-to/draw_your_own_coronagraph.html).
 
 ```python
 import jax
@@ -24,13 +25,12 @@ jax.config.update("jax_enable_x64", True)
 
 import jax.numpy as jnp
 import numpy as np
-from optixstuff import Band, SegmentedPupil
+from optixstuff import Band
 from physicaloptix.design import Prescription, SamplingPlan, VortexMask, circular_outline
 
-telescope = SegmentedPupil(n_rings=1, segment_point_to_point_m=2.5, segment_gap_m=0.01)
-diameter_m = telescope.circumscribed_diameter_m
-stop = circular_outline(0.45 * telescope.inscribed_diameter_m)
-design = Prescription(telescope.outline, (("mask", VortexMask(4)), ("stop", stop)), 550.0, diameter_m)
+diameter_m = 6.0
+parts = (("mask", VortexMask(4)), ("stop", circular_outline(0.45 * diameter_m)))
+design = Prescription(circular_outline(diameter_m / 2), parts, 550.0, diameter_m)
 drawn = design.draw(SamplingPlan(64))
 pupil = drawn.entrance.grid
 ```
@@ -51,10 +51,10 @@ names = first.names + second.names
 print(len(names), "waves")
 ```
 
-**Why two mirrors?** A mirror at an image of the telescope changes the phase of the light and not its amplitude. The gaps
-between the segments are an error of the amplitude. A second mirror that stands some way behind the first one reaches it: on that
-way a wave of phase turns partly into one of amplitude. So the second mirror sits between two stretches of
-free space, one meter there and one meter back, in a beam that is 48 mm wide.
+**Why two mirrors?** A mirror at an image of the telescope changes the phase of the light and not its amplitude. But a
+coating that reflects a little more in one place than in another is an error of the amplitude. A second mirror that
+stands some way behind the first one reaches it: on that way a wave of phase turns partly into one of amplitude. So the
+second mirror sits between two stretches of free space, one meter there and one meter back, in a beam that is 48 mm wide.
 
 ```python continuation
 from physicaloptix import Fresnel, OpticalPath, PhaseScreen, PlaneKind, Stage
@@ -81,17 +81,24 @@ sizes in nm, in the order of `names`.
 
 ## The telescope as it is
 
-The real telescope has an error of 1 nm rms that we do not know. `with_errors` puts a map of the path onto the
-light that enters. `synthesize_psd_surface` draws one that looks like polished glass.
+The real telescope has errors that we do not know: 1 nm rms in the path of the light, and 0.2 percent rms in its
+amplitude. `with_errors` puts maps of both onto the light that enters. `synthesize_psd_surface` draws maps that look like
+polished glass.
 
 ```python continuation
 from physicaloptix import synthesize_psd_surface
 
-light = jnp.abs(drawn.entrance.data)  # 1 on the segments, 0 beside them
-error_nm = synthesize_psd_surface(3, pupil, rms_nm=1.0, k_max=20.0)
-error_nm = error_nm - jnp.average(error_nm, weights=light**2)
-error_nm = error_nm / jnp.sqrt(jnp.average(error_nm**2, weights=light**2))
-real = model.with_errors(error_nm, jnp.zeros(pupil.shape))
+light = jnp.abs(drawn.entrance.data)  # 1 on the mirror, 0 beside it
+
+
+def bumps(seed):
+    """A map with a mean of 0 and an rms of 1 over the mirror."""
+    error = synthesize_psd_surface(seed, pupil, rms_nm=1.0, k_max=20.0)
+    error = error - jnp.average(error, weights=light**2)
+    return error / jnp.sqrt(jnp.average(error**2, weights=light**2))
+
+
+real = model.with_errors(path_nm=1.0 * bumps(3), log_amplitude=0.002 * bumps(4))
 ```
 
 What does the star look like through it? `fields` gives the field of a source, and we want it in the unit in which `tiptilt`
@@ -127,7 +134,8 @@ def contrast(command_nm):
 
 
 flat = jnp.zeros(len(names))
-print(f"flat mirrors: {contrast(flat):.1e}")
+without = jnp.mean(jnp.abs(field_of(flat)[0]) ** 2, where=hole) / peak
+print(f"a perfect telescope: {without:.1e}, the real one: {contrast(flat):.1e}")
 ```
 
 ## Probes show the field
@@ -183,38 +191,42 @@ assert not refused[hole].any()
 
 ## The command
 
-`CommandPath` holds the best command at every price. We ask it for the smallest one that leaves a tenth of the light, or a little
-more than what no command can take away, if that is more.
+`CommandPath` holds the best command at every price. We ask it for the smallest one that leaves a tenth of the light, or twice
+what no command can take away, if that is more.
 
 The field is not quite a line in the command. So one step does not end the matter: sense again at the new command, and take away
-what is left. Five rounds are enough here.
+what is left. Three rounds are enough here. The path takes a step for each product with the answer of the mirrors, and says so if it
+needs more: 200 are plenty for these waves.
 
 ```python continuation
 command_nm, before = flat, float(contrast(flat))
 level = before
-for round_ in range(5):
+for round_ in range(3):
     sensed, _ = sense(command_nm, level, jax.random.key(round_))
-    path = CommandPath.build(sensed, sensed.field, names, hole.astype(float))
-    wanted = max(0.1 * float(path.light(jnp.inf)), 1.3 * float(path.least_light))
+    path = CommandPath.build(sensed, sensed.field, names, hole.astype(float), steps=200)
+    wanted = max(0.1 * float(path.light(jnp.inf)), 2 * float(path.least_light))
     command_nm = command_nm + path.for_light(wanted)
     level = float(contrast(command_nm))
-    print(f"round {round_ + 1}: contrast {level:.1e}, the waves add up to {jnp.linalg.norm(command_nm):.1f} nm")
-assert level < 1e-2 * before
+    print(f"round {round_ + 1}: contrast {level:.1e}, with {jnp.linalg.norm(command_nm):.1f} nm rms on the mirrors")
+assert level < 2e-2 * before
 ```
+
+The hole ends below the starlight of the perfect telescope. That light comes from the 64 samples and not from a mask, and the mirrors
+take it away with the rest.
 
 A real loop does not know `contrast`, since that is the truth. It takes the light in its own frames without a push.
 
 ## What one mirror can do
 
-Leave the second mirror flat, and the gaps are out of reach:
+Leave the second mirror flat, and the error of the amplitude is out of reach:
 
 ```python continuation
 alone = jnp.zeros(len(names))
-for round_ in range(5):
+for round_ in range(3):
     star = StarField.linearize(field_of, names, alone)
     here = field_of(alone, real)  # no frames, the true field, to be kind
-    path = CommandPath.build(star, here, first.names, hole.astype(float))
-    step = path.for_light(max(0.1 * float(path.light(jnp.inf)), 1.3 * float(path.least_light)))
+    path = CommandPath.build(star, here, first.names, hole.astype(float), steps=200)
+    step = path.for_light(max(0.1 * float(path.light(jnp.inf)), 2 * float(path.least_light)))
     alone = alone.at[: waves.n_modes].add(step)
 print(f"one mirror: {contrast(alone):.1e}, two mirrors: {level:.1e}")
 assert contrast(alone) > 3 * level
