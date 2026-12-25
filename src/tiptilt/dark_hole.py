@@ -41,11 +41,9 @@ from hwoutils.status import NONFINITE, REJECTED, is_unknown
 from jax import Array
 from optixstuff.light import Wavefront
 from optixstuff.star_field import StarField
-from priorities import Gaussian, GridNoise, Process, SetLaw
+from priorities import Gaussian, GridNoise, Patterns, Process, SetLaw
 
 __all__ = ["DarkHoleLoop", "Held", "conjugate", "sense_field"]
-
-_FREE = 1e3  # tol: algorithm, width of a pixel's own light in units of its noise
 
 
 def conjugate(
@@ -109,7 +107,10 @@ def _expect(light, slopes, variance, belief, reads) -> SetLaw:
         belief: The unknowns.
         reads: Which of them each frame reads.
     """
-    own = jnp.broadcast_to(_FREE * jnp.sqrt(jnp.max(variance, axis=0)), light.shape)
+    # Project out the common level. Even a broad finite prior would constrain
+    # the field where the probes have little or no diversity.
+    shared = jnp.ones((len(light), 1), light.dtype)
+    own = Patterns(jnp.ones_like(light), loads=jnp.zeros_like(shared), free=shared)
     noise = GridNoise(variance, jnp.zeros_like(variance))
     words = jnp.zeros(light.shape, jnp.int32)
     return SetLaw(light, words, noise, own, slopes, belief, reads)

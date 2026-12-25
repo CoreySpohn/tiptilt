@@ -252,7 +252,7 @@ def test_pairs_of_probes_give_the_classical_estimate():
 
     With opposite pairs and one variance for all frames of a pixel, the light that
     belongs to the pixel takes out the sums, and least squares on the differences are
-    left. The free light has a width of a thousand noises, so it holds to 1e-6. With
+    left. Repeating a single probe must leave both prior widths intact. With
     three probes that are no pairs, noiseless frames give the field back.
     """
     rng = np.random.default_rng(0)
@@ -280,6 +280,21 @@ def test_pairs_of_probes_give_the_classical_estimate():
     field = p[0] / 10
     dust = jnp.arange(12.0).reshape(3, 4)
     seen = jnp.abs(field + three) ** 2 + dust
+    # Without any change in the probe, background and field are indistinguishable.
+    fixed = jnp.ones_like(three)
+    unchanged, words = sense_field(
+        star,
+        101 * fixed.real,
+        0,
+        100 * fixed.real,
+        fixed,
+        1e4,
+        frame_s=1.0,
+        sensed_on=(),
+    )
+    np.testing.assert_array_equal(words, 0)
+    np.testing.assert_allclose(unchanged.field, star.field, atol=1e-7)
+    np.testing.assert_allclose(unchanged.error[0, 0, 0, 0], np.sqrt(2) * 1e4, rtol=1e-6)
     # One pixel is known before, and another one has no valid variance.
     star = replace(star, field=jnp.full((1, 3, 4), 2.0 + 1j))
     sd = jnp.full((3, 4), 1e3).at[1, 1].set(1e-9)
