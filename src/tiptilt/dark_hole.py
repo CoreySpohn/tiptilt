@@ -149,6 +149,8 @@ def sense_field(
                     copies = field_of(nm)
                     return copies.sum(axis=0, keepdims=True) / len(copies) ** 0.5
 
+            Sixteen copies over a band of 10 nm kept 0.92 of the light of a hole that
+            way. How much worse the field is then found was not measured.
         data: Electrons, shape ``(K, ny, nx)``.
         status: Status words of the data, as in ``hwoutils.status``.
         variance: Variance of the data, one for each value or for each pixel. Take it
