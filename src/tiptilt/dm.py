@@ -20,6 +20,7 @@ correctable field of view (a dark hole reaches about ``n_across / 2`` lambda/D).
 """
 
 import math
+from typing import ClassVar
 
 import equinox as eqx
 import jax
@@ -104,6 +105,7 @@ class ActuatorLattice(eqx.Module):
         coupling: Nearest-neighbor influence fraction.
     """
 
+    names: ClassVar[None] = None  # Actuators are addressed by position.
     coeffs: Array
     gx: Array
     gy: Array

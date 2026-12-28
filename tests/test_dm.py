@@ -512,3 +512,21 @@ def test_rectangular_influence_grid():
     lattice = ActuatorLattice.build(grid, n_across=3, pitch=0.1, coupling=0.25)
     assert lattice.grid_shape == grid.shape
     assert lattice.influence_basis(grid).B.shape == (9, 5, 7)
+
+
+@pytest.mark.float64_only(reason="live optics need double precision")
+def test_flat_mirror_in_a_live_path():
+    """A flat mirror must leave the complex field unchanged."""
+    from optixstuff import Band
+    from physicaloptix import LiveOptics
+
+    grid = PixelGrid.pupil(6)
+    entrance = Field(jnp.ones(grid.shape), grid, PlaneKind.PUPIL)
+    dm = ActuatorDM.build(grid, n_across=2, pitch=0.3, wavelength_nm=WL)
+    detector = PixelGrid.regular((1, 1), 0.001, "arcsec")
+
+    def read(stages):
+        live = LiveOptics(entrance, OpticalPath(stages), Band(WL, WL), 1.0)
+        return live.focal_field(jnp.zeros(2), None, WL, detector).data
+
+    np.testing.assert_allclose(read((Stage("dm", dm),)), read(()), rtol=1e-12)
