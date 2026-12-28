@@ -164,6 +164,19 @@ class TestLoadHwoSim:
                 frame=Frame(550.0, 6.5, "circumscribed"),
             )
 
+    def test_rejects_the_files_of_two_runs(self, delivery_dir):
+        """Fails if slopes at one wavelength more pass where two are chosen by index."""
+        path, _, sens = delivery_dir
+        sens = np.concatenate([sens[:1], sens])
+        fits.writeto(path / "sensitivities.fits", sens, overwrite=True)
+        with pytest.raises(ValueError, match="not of one run"):
+            load_hwo_sim(
+                path,
+                wavelengths_nm=WAVELENGTHS_NM,
+                wl_indices=(2, 0),
+                frame=Frame(550.0, 6.5, "circumscribed"),
+            )
+
 
 class TestSegmentZernikeSeries:
     def test_reshapes_slices_and_sorts(self):

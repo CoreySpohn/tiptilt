@@ -103,8 +103,8 @@ def load_hwo_sim(
 
     Raises:
         ValueError: If the detector axis is nonuniform, the number of wavelengths
-            disagrees with E0, or a selected field component does not fit the
-            requested complex dtype.
+            disagrees with E0, the sensitivities belong to another E0, or a selected
+            field component does not fit the requested complex dtype.
     """
     data_dir = Path(data_dir)
     dark_zone = fits.getdata(data_dir / "dark_zone.fits").astype(bool)
@@ -146,6 +146,12 @@ def load_hwo_sim(
     z_slice = slice(None) if num_zern is None else slice(0, num_zern)
     with fits.open(data_dir / "sensitivities.fits", memmap=True) as hdul:
         raw = hdul[0].data  # (wl, pix, re/im, seg, zern)
+        planes = (np.size(wavelengths_nm), *e0_raw.shape[1:])
+        if raw.shape[:3] != planes:
+            raise ValueError(
+                f"sensitivities.fits begins with the axes {raw.shape[:3]} and E0.fits "
+                f"has {planes}: the two are not of one run"
+            )
         if num_zern is not None:
             require_range("num_zern", num_zern, 1, raw.shape[-1])
         if wl_indices is None:
