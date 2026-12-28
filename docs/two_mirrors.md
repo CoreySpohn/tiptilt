@@ -26,7 +26,12 @@ jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp
 import numpy as np
 from optixstuff import Band
-from physicaloptix.design import Prescription, SamplingPlan, VortexMask, circular_outline
+from physicaloptix.design import (
+    Prescription,
+    SamplingPlan,
+    VortexMask,
+    circular_outline,
+)
 
 diameter_m = 6.0
 parts = (("mask", VortexMask(4)), ("stop", circular_outline(0.45 * diameter_m)))
@@ -63,11 +68,16 @@ from physicaloptix.live import LiveOptics
 between = PlaneKind.INTERMEDIATE  # neither a pupil nor an image
 space = dict(beam_diameter_m=0.048, wavelength_nm=550.0, npad=2)
 there = Fresnel(pupil, distance_m=1.0, plane_out=between, **space)
-back = Fresnel(pupil, distance_m=-1.0, plane_in=between, plane_out=PlaneKind.PUPIL, **space)
+back = Fresnel(
+    pupil, distance_m=-1.0, plane_in=between, plane_out=PlaneKind.PUPIL, **space
+)
 path = OpticalPath(
     (
         Stage("there", there),
-        Stage("second mirror", PhaseScreen(second, pupil, wavelength_nm=550.0, plane=between)),
+        Stage(
+            "second mirror",
+            PhaseScreen(second, pupil, wavelength_nm=550.0, plane=between),
+        ),
         Stage("back", back),
         *drawn.path.stages,
     )
@@ -124,7 +134,12 @@ def field_of(command_nm, optic=model):
 x, y = pixels.coordinates()
 r = jnp.hypot(x, y) / lod_arcsec
 hole = (r > 3.0) & (r < 7.0)
-peak = root**2 * model.without_mask().columns(jnp.zeros(2), None, jnp.array([550.0]), pixels).data.max()
+peak = (
+    root**2
+    * model.without_mask()
+    .columns(jnp.zeros(2), None, jnp.array([550.0]), pixels)
+    .data.max()
+)
 
 
 @jax.jit
@@ -169,8 +184,17 @@ def sense(command_nm, level, key):
     expected = StarField.linearize(field_of, names, command_nm)
     size_nm = 550.0 / (2 * np.pi) * np.sqrt(100 * level)  # as bright as the starlight
     pushes = probe_set(waves, amplitude_nm=size_nm, light=light, n_probes=3)
-    pushes = [jnp.concatenate([sign * push, jnp.zeros(waves.n_modes)]) for push in pushes for sign in (1, -1)]
-    data = jnp.stack([frame(command_nm + push, one) for push, one in zip(pushes, jax.random.split(key, 6))])
+    pushes = [
+        jnp.concatenate([sign * push, jnp.zeros(waves.n_modes)])
+        for push in pushes
+        for sign in (1, -1)
+    ]
+    data = jnp.stack(
+        [
+            frame(command_nm + push, one)
+            for push, one in zip(pushes, jax.random.split(key, 6))
+        ]
+    )
     return sense_field(
         expected,
         data,
@@ -185,7 +209,9 @@ def sense(command_nm, level, key):
 
 sensed, refused = sense(flat, float(contrast(flat)), jax.random.key(0))
 truth = field_of(flat, real)
-print(f"error of the field: {float(jnp.linalg.norm((sensed.field - truth) * hole) / jnp.linalg.norm(truth * hole)):.1%}")
+print(
+    f"error of the field: {float(jnp.linalg.norm((sensed.field - truth) * hole) / jnp.linalg.norm(truth * hole)):.1%}"
+)
 assert not refused[hole].any()
 ```
 
@@ -207,7 +233,9 @@ for round_ in range(3):
     wanted = max(0.1 * float(path.light(jnp.inf)), 2 * float(path.least_light))
     command_nm = command_nm + path.for_light(wanted)
     level = float(contrast(command_nm))
-    print(f"round {round_ + 1}: contrast {level:.1e}, with {jnp.linalg.norm(command_nm):.1f} nm rms on the mirrors")
+    print(
+        f"round {round_ + 1}: contrast {level:.1e}, with {jnp.linalg.norm(command_nm):.1f} nm rms on the mirrors"
+    )
 assert level < 2e-2 * before
 ```
 
@@ -226,7 +254,9 @@ for round_ in range(3):
     star = StarField.linearize(field_of, names, alone)
     here = field_of(alone, real)  # no frames, the true field, to be kind
     path = CommandPath.build(star, here, first.names, hole.astype(float), steps=200)
-    step = path.for_light(max(0.1 * float(path.light(jnp.inf)), 2 * float(path.least_light)))
+    step = path.for_light(
+        max(0.1 * float(path.light(jnp.inf)), 2 * float(path.least_light))
+    )
     alone = alone.at[: waves.n_modes].add(step)
 print(f"one mirror: {contrast(alone):.1e}, two mirrors: {level:.1e}")
 assert contrast(alone) > 3 * level

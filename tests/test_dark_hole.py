@@ -10,7 +10,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from chargedup import IntegratingDetector as Hardware
+from chargedup import DetectorHardware
 from chargedup.integration import IntegratingDetector
 from coronagraphoto.exposure import Exposure, Frame, prepare
 from coronagraphoto.night import star_field, take
@@ -114,7 +114,7 @@ def _observatory(
     optic, drift=None, pixel_lod=0.45, first=(10, 26), shape=(20, 9), array=40
 ):
     """The part of a detector where the hole is, from 2.7 to 6.3 lambda/D."""
-    hardware = Hardware(
+    hardware = DetectorHardware(
         shape=(array, array),
         pixel_scale_arcsec=pixel_lod * LOD,
         qe=0.9,
