@@ -872,6 +872,8 @@ def test_what_a_loop_refuses():
         conjugate(star, star.field, ("dm0", "dm0"), 1.0)
     with pytest.raises(RuntimeError, match="ridge has to be positive"):
         conjugate(star, star.field, mirror, 0.0, loop.hole)
+    with pytest.raises(RuntimeError, match="no weight may be negative"):
+        conjugate(star, star.field, mirror, 2.0, -1.0)
     conjugate(star, star.field, mirror, 0.0)
     with pytest.raises(ValueError, match="a step needs one pass"):
         replace(loop, passes=0)

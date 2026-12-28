@@ -80,8 +80,9 @@ def conjugate(
     ridge, least = as_float_leaf(ridge), jnp.min(as_float_leaf(weights))
     ridge = eqx.error_if(
         ridge,
-        ~((ridge >= 0) & (ridge + least > 0)),
-        "the ridge has to be positive where some pixels have no weight",
+        ~((ridge >= 0) & (least >= 0) & (ridge + least > 0)),
+        "no weight may be negative, and the ridge has to be positive where some pixels "
+        "have no weight",
     )
 
     def push(command):
