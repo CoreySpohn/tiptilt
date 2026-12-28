@@ -20,7 +20,7 @@ from physicaloptix import (
     PlaneKind,
     Stage,
     command_response,
-    linearize_shared,
+    linearize,
 )
 from scenes import dig, hardware_dm, oracle_dig, path_field
 
@@ -288,10 +288,10 @@ class TestActuatorDMHardware:
         g_hw = _answers(hardware_path, field, mask)
         assert jnp.max(jnp.abs(g_ideal[:, 3])) > 1e-6
         np.testing.assert_allclose(g_hw, g_ideal * gains, atol=1e-12)
-        shared = linearize_shared(hardware, field, wavelength_nm=WL, shared_stage="dm")
-        np.testing.assert_allclose(
-            shared["science"].g_shared[:, mask].T, g_hw, atol=1e-12
+        model = linearize(
+            hardware_path, field, wavelength_nm=WL, perturbation_stage="dm"
         )
+        np.testing.assert_allclose(model.response.G[0][:, mask].T, g_hw, atol=1e-12)
 
     @pytest.mark.float64_only(reason="wavefront-control command Jacobian")
     def test_dead_actuator_ignores_command_and_zeroes_jacobian(self):
