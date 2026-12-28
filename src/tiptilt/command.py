@@ -154,9 +154,11 @@ class CommandPath(eqx.Module):
 
     def light(self, ridge) -> Array:
         """Return the light that the command of a ridge leaves."""
-        reached = self.strengths > 0
-        ratio = self.strengths**2 / jnp.where(reached, ridge, 1.0)
-        return jnp.sum((self.parts / (1 + ratio)) ** 2)
+        # No quotient by the ridge, so the slope is finite where it is zero.
+        moved = (self.strengths > 0) & (ridge < jnp.inf)
+        price = jnp.where(moved, ridge, 1.0)
+        left = price / (price + jnp.where(moved, self.strengths**2, 0.0))
+        return jnp.sum((self.parts * left) ** 2)
 
     @property
     def least_light(self) -> Array:

@@ -163,6 +163,20 @@ def test_unit_response_curvature():
     np.testing.assert_allclose(found, [-2, 8], rtol=64 * jnp.finfo(light.dtype).eps)
 
 
+def test_the_light_has_a_slope_without_a_ridge():
+    """Fails if the slope of the light is lost at a ridge of zero, a legal one.
+
+    A mode of unit response takes from a field of 2 and not from one of 3, so a ridge
+    ``r`` leaves ``9 + 4 (r / (1 + r))**2``, with a slope of 0 and a curvature of 8.
+    """
+    path = CommandPath.from_map(
+        lambda c: jnp.array([c[0], 0.0]), jnp.array([2.0, 3.0]), 1
+    )
+    slopes = jax.grad(path.light)(0.0), jax.hessian(path.light)(0.0)
+    np.testing.assert_allclose(slopes, [0, 8], atol=1e-5)
+    np.testing.assert_allclose(path.light(jnp.inf), 13, rtol=1e-6)
+
+
 def test_single_precision_keeps_three_digits():
     """Fails if a small ridge loses its digits, as it does in normal equations.
 
