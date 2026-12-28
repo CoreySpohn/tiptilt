@@ -180,6 +180,11 @@ class TestActuatorLattice:
             ActuatorLattice.build(PixelGrid.pupil(16), n_across=4, pitch=0.0)
         with pytest.raises(ValueError, match="pitch"):
             ActuatorLattice.build(PixelGrid.pupil(16), n_across=4, pitch=np.nan)
+        # The same pupil in meters, where 8 actuators would reach 12 of 64 columns.
+        with pytest.raises(ValueError, match="pupil diameters, not meter"):
+            ActuatorLattice.build(
+                PixelGrid.regular((64, 64), 6.5 / 64, "meter"), n_across=8, pitch=1 / 8
+            )
         step = PixelGrid.pupil(16).step
         turned = replace(PixelGrid.pupil(16), basis=((step, 0.1 * step), (0.0, step)))
         with pytest.raises(ValueError, match="axis-aligned"):

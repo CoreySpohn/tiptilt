@@ -134,8 +134,12 @@ class ActuatorLattice(eqx.Module):
 
         Raises:
             ValueError: If ``coupling`` is not in (0, 1), ``pitch`` is not
-                positive, or the grid is not axis aligned.
+                positive, or the grid is not axis aligned or not in pupil diameters.
         """
+        if grid.unit != "pupil_diameter":
+            raise ValueError(
+                f"an actuator pitch is in pupil diameters, not {grid.unit}"
+            )
         if not 0.0 < coupling < 1.0:
             raise ValueError(f"coupling must be in (0, 1), got {coupling}")
         if not 0.0 < pitch < math.inf:
