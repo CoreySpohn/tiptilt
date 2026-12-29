@@ -7,6 +7,7 @@ difference of the two frames is ``4 Re(conj(E) p)``, linear in the field ``E`` (
 frames with any probes see :func:`tiptilt.dark_hole.sense_field`.
 """
 
+import equinox as eqx
 import jax
 import jax.numpy as jnp
 from hwoutils.precision import require_float64
@@ -40,6 +41,8 @@ def probe_set(basis, *, amplitude_nm, light, n_probes=3, seed=0):
         PrecisionError: If the basis or amplitude uses single precision.
         ValueError: If the basis is empty or is not a dense ModeBasis. For an
             actuator lattice, pass ``lattice.influence_basis(grid)``.
+        RuntimeError: If the total pupil weight or a probe's weighted RMS
+            is zero or nonfinite.
 
     Returns:
         A list of ``n_probes`` command vectors (each shape ``(n_modes,)``).
@@ -55,10 +58,21 @@ def probe_set(basis, *, amplitude_nm, light, n_probes=3, seed=0):
     modes = basis.B
     n_modes = basis.n_modes
     weight = jnp.ones(basis.grid_shape) if light is None else jnp.abs(light)
+    total = weight.sum()
+    weight = eqx.error_if(
+        weight,
+        ~jnp.isfinite(total) | (total <= 0),
+        "probe_set needs finite, positive total light",
+    )
     probes = []
     for key in jax.random.split(jax.random.PRNGKey(seed), n_probes):
         coeffs = jax.random.normal(key, (n_modes,))
         opd = jnp.where(weight > 0, jnp.tensordot(coeffs, modes, axes=1), 0)
         rms = jnp.sqrt(jnp.average(opd**2, weights=weight))
+        rms = eqx.error_if(
+            rms,
+            ~jnp.isfinite(rms) | (rms <= 0),
+            "a probe needs finite, positive RMS under the light",
+        )
         probes.append(coeffs * (amplitude_nm / rms))
     return probes

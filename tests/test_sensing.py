@@ -1,5 +1,6 @@
 """Tests of probes, and of the field and its error that they give."""
 
+import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -14,7 +15,7 @@ pytestmark = pytest.mark.float64_only(reason="wavefront sensing for control")
 
 def test_probes_have_their_size_under_the_light():
     """Fails if a cell without light counts toward the size of a probe, or if all probes
-    are one.
+    are one. Fails also if a dark pupil or a zero response yields a command.
 
     Two maps of 1 and 3 nm under the light, and of 1e200 nm in the dark, whose square
     overflows. Without a pupil every cell counts alike.
@@ -27,6 +28,12 @@ def test_probes_have_their_size_under_the_light():
     maps = np.tensordot(probes, near, axes=1)
     np.testing.assert_allclose(np.mean(maps**2, axis=(1, 2)), 3 / 4 * 4.0, rtol=1e-12)
     even = ModeBasis(jnp.ones((1, 2, 2)), jnp.zeros(1))
+    commands = eqx.filter_jit(probe_set)
+    with pytest.raises(RuntimeError, match="light"):
+        commands(even, amplitude_nm=2.0, light=jnp.zeros_like(light), n_probes=1)
+    blind = ModeBasis((1 - light)[None], jnp.zeros(1))
+    with pytest.raises(RuntimeError, match="RMS"):
+        commands(blind, amplitude_nm=2.0, light=light, n_probes=1)
     (probe,) = probe_set(even, amplitude_nm=2.0, light=None, n_probes=1)
     np.testing.assert_allclose(jnp.abs(probe), [2.0], rtol=1e-12)
 

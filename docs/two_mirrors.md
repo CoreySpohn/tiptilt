@@ -160,7 +160,8 @@ Push the mirrors by a small known command. The field gets a known part `p` more,
 is a line in the unknown `E`. Two pairs determine both parts of `E` if their complex probes are noncollinear at that pixel.
 The example uses three pairs and multiplies rates by the exposure time to get counts.
 
-`probe_set` makes pushes for one mirror, and `sense_field` turns the frames into the field. It wants to know how far the field
+`probe_set` makes pushes for one mirror. It needs light on the pupil and a nonzero
+response there for every push. `sense_field` turns the frames into the field. It wants to know how far the field
 may be from the one that the model expects (`sd`), and believes that a pixel holds one coherent field. So the band has to be
 narrow and the pixels small.
 
