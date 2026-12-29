@@ -25,6 +25,7 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
+from hwoutils.leaves import as_float_leaf
 
 # Steps in the logarithm of the slow frequencies and in their direction, one wave each.
 _RINGS, _DIRECTIONS = 48, 12
@@ -35,8 +36,10 @@ def _flow(key, npix, dx_m, r0_m, wavelength_nm, l0_m, moved_px):
     moved_px = np.asarray(moved_px, float)
     # The fast waves come back after this many samples, which no window sees.
     nx, ny = (3 * npix + math.ceil(np.ptp(way)) for way in moved_px.T)
-    # A Python number would be a part of the program, and compile it anew.
-    dx_m, r0_m, l0_m = (x if x is None else jnp.asarray(x) for x in (dx_m, r0_m, l0_m))
+    # Python and NumPy scalars must give the same strong signature.
+    dx_m, r0_m, l0_m = (
+        None if x is None else as_float_leaf(x) for x in (dx_m, r0_m, l0_m)
+    )
     phase = _draw(key, npix, (nx, ny), dx_m, r0_m, l0_m, jnp.asarray(moved_px))
     return phase * (wavelength_nm / (2.0 * jnp.pi))
 

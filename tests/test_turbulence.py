@@ -4,6 +4,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from hwoutils.testbudget import compiles
 from scipy.special import gamma, kv
 
 from tiptilt.turbulence import frozen_flow_sequence, von_karman_screen
@@ -24,9 +25,13 @@ def _structure_function(screens, dx_m, seps_px):
 
 class TestVonKarmanScreen:
     def test_screen_is_real_and_zero_mean(self):
-        screen = von_karman_screen(
-            jax.random.PRNGKey(0), npix=256, dx_m=0.02, r0_m=0.2, wavelength_nm=WL
-        )
+        """Fails if a host scalar changes the program or adds piston."""
+        key = jax.random.PRNGKey(0)
+        screen = von_karman_screen(key, npix=256, dx_m=0.02, r0_m=0.2, wavelength_nm=WL)
+        before = len(compiles.fingerprint_log())
+        again = von_karman_screen(key, 256, 0.02, np.float64(0.2), WL, l0_m=None)
+        assert len(compiles.fingerprint_log()) == before
+        np.testing.assert_array_equal(again, screen)
         assert screen.shape == (256, 256)
         assert not jnp.iscomplexobj(screen)  # OPD is real
         assert abs(float(jnp.mean(screen))) < 1e-6 * float(jnp.std(screen))  # no piston
