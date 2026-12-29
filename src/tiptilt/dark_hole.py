@@ -10,22 +10,21 @@ about ``drift.states``: the modes, and with a settling time the leads of their d
 command and the predicted drift ``m``, and ``J`` its response to the drift. The light of
 a pixel is
 
-``y = sum |F|**2 + 2 Re(sum conj(F) * J @ (d - m)) + b + noise``
+``y = frame_s * (sum |F|**2 + 2 Re(sum conj(F) * (J @ (d - m)))) + b + noise``
 
 The sums run over everything that adds as light: wavelengths, points on the star,
-polarizations and places inside the pixel. The number ``b`` belongs to the pixel. It is
+polarizations and places inside the pixel. Here ``d`` is the actual mean drift in nm
+over the frame, and both ``y`` and the common background ``b`` are in electrons. It is
 the light of planets, dust and sky, the dark charge, and starlight that the loop does
-not know of. All frames of a step share it and nothing is assumed about it, so a loop on
-science frames needs no model of the sky. That leaves the changes between frames, and
-:meth:`DarkHoleLoop.hold` takes some with known dithers. Two opposite ones are the
+not know of. All frames of a step share it and nothing is assumed about it, so a loop
+on science frames needs no model of the sky. That leaves the changes between frames,
+and :meth:`DarkHoleLoop.hold` takes some with known dithers. Two opposite ones are the
 classical pair of probes.
 
 **What it leaves out** is of second order in the drift that is not predicted, and does
-not cancel between frames as far as the drift moves from one to the next. So the dithers
-have to be bright enough. With frames of 900 s and a drift that forgets in 2e5 s a
-fiftieth of the light of the open drift was. For one that forgets in 2e4 s, errors were
-1.0 to 1.1 times what the loop believed with twice that light, and 1.1 to 2.9 times with
-0.4 of it, because a few nights were far off.
+not cancel between frames as far as the drift moves from one to the next. Use dithers
+that produce measurable changes in the counts relative to both the noise and the
+neglected quadratic term.
 
 Units: fields are in roots of recorded electrons per second, so ``|field|**2`` summed
 over copies and times the length of a frame is the starlight in a pixel. Modes are in
@@ -53,24 +52,26 @@ def conjugate(
 ) -> Array:
     """Return the command that takes the most of a field away.
 
-    It minimizes ``sum(weights * |field + answer(command)|**2) + ridge * |command|**2``,
-    one step of electric field conjugation, by conjugate gradients on products with the
-    response. No matrix is formed. A solution that stops at ``max_steps`` is a smaller
-    correction and not a wrong one.
+    It minimizes ``sum(weights * |field + answer(command)|**2) + ridge *
+    |command|**2``, one step of electric field conjugation, by conjugate gradients on
+    products with the response. The solver uses matrix-vector products. At
+    ``max_steps`` it returns the current iterate without reporting convergence.
 
-    It has derivatives in everything. For a wanted light, for several ridges, or to
-    know how far a command is from the solution, use :class:`tiptilt.CommandPath`.
+    The solve supports derivatives in the field, response, weights, and ridge. For a
+    wanted light, for several ridges, or to know how far a command is from the
+    solution, use :class:`tiptilt.CommandPath`.
 
     Args:
         star: The star's field. Only its response is read.
         field: The field to remove, shape ``(C, ny, nx)``.
         names: The modes that may be commanded.
-        ridge: Price of a command, in the unit of the light per nm squared: electrons
-            per second for a star's field. Without one, a command that moves only pixels
-            of weight zero has no answer, and is refused.
-        weights: Weight of each pixel, broadcast to the field. Zero outside the hole.
-        rtol: Largest residual of the equations over their right side.
-        max_steps: Largest number of iterations, each one product forward and one back.
+        ridge: Nonnegative price in electrons per second per nm squared.
+            Any zero pixel weight requires a strictly positive ridge.
+        weights: Nonnegative pixel weights broadcast to the field. The default
+            is 1. Set weights to zero outside the hole.
+        rtol: Target relative residual norm, 1e-8 by default.
+        max_steps: Iteration limit, 500 by default. Each iteration uses one
+            forward and one transpose product.
 
     Returns:
         Coefficients in nm in the order of ``names``.
@@ -129,16 +130,15 @@ def sense_field(
 ) -> tuple[StarField, Array]:
     """Measure the star's field in each pixel on frames with known probes.
 
-    This is pairwise probing for any set of three or more probes, opposite pairs or not.
-    It holds for one coherent field per pixel: a narrow band, and pixels that are small
-    against lambda/D. Where the wavefront has known modes, :class:`DarkHoleLoop` has
-    neither limit.
+    Use at least three frames with noncollinear probe fields at each pixel to
+    constrain both quadratures after fitting a common background. It holds for one
+    coherent field per pixel: a narrow band, and pixels that are small against
+    lambda/D. Where the wavefront has known modes, :class:`DarkHoleLoop` has neither
+    limit.
 
     **It takes each pixel by itself.** The result is the best guess for a field that
-    may differ from ``star`` by ``sd``, and its error is independent from pixel to
-    pixel. Neighbors of a real field are alike, and nothing here uses that. In a study
-    of a planet on such a field, its quoted error was 0.9 of the real one where the
-    probes left 1 to 3 percent of the light unknown, and 0.6 at 10 to 30 percent.
+    may differ from ``star`` by ``sd``, with separate estimates for each pixel. The
+    calculation ignores spatial correlations between neighboring pixels.
 
     Args:
         star: What is known of the field before the frames, with one copy. A camera
@@ -150,26 +150,30 @@ def sense_field(
                     copies = field_of(nm)
                     return copies.sum(axis=0, keepdims=True) / len(copies) ** 0.5
 
-            Sixteen copies over a band of 10 nm kept 0.92 of the light of a hole that
-            way. How much worse the field is then found was not measured.
+            This projection discards differences among the copies. Compare its squared
+            magnitude with the original sum of squared magnitudes before using it.
         data: Electrons, shape ``(K, ny, nx)``.
-        status: Status words of the data, as in ``hwoutils.status``.
+        status: Status words broadcastable to the data, as in ``hwoutils.status``.
         variance: Variance of the data, one for each value or for each pixel. Take it
             from a mean over the frames and not from each value, which would weigh a low
             count more than a high one.
         probes: Field that the mirror adds in each frame, complex ``(K, ny, nx)``, in
             the unit of ``star``.
         sd: How far the real and the imaginary part of the field may be from ``star``,
-            one or one for each pixel. A far too wide one gives the raw estimate.
-        frame_s: Length of a frame, the same for all.
+            a prior standard deviation per part, scalar or per pixel.
+        frame_s: Common exposure time in seconds.
         sensed_on: Identities of the exposures of these frames.
 
     Returns:
         The star's field with the new values, their ``error`` and the names of the
-        exposures. The error has a row for each pixel, so sense no more pixels than the
-        hole has. Then the reason why a pixel was refused, or 0, shape ``(ny, nx)``. A
-        refused pixel stays as it was in ``star``, and its error is ``sqrt(2) * sd``,
-        that of both parts together.
+        exposures. The error has shape ``(ny * nx, 1, ny, nx)``. Crop to the sensing
+        region to limit memory use. Then the reason why a pixel was refused, or 0,
+        shape ``(ny, nx)``. A refused pixel stays as it was in ``star``, and its error
+        is ``sqrt(2) * sd``, that of both parts together.
+
+    Raises:
+        PrecisionError: If data, variances, or probes use single precision.
+        ValueError: If the field shape differs from ``(1, ny, nx)``.
     """
     require_float64("sense_field", data, variance, probes)
     shape = data.shape[1:]
@@ -221,7 +225,8 @@ class Held(eqx.Module):
             after it had seen the step, ``(S, K, P)``.
         root_nm: Root of the covariance of that, ``(S, K, P, R)``.
         frames: What the caller's function returned.
-        status: Why a step was refused, or 0. A refused step changes no belief.
+        status: Why a step was refused, or 0. A refused step keeps the prediction
+            for that step, including the elapsed time.
     """
 
     states: tuple[str, ...] = eqx.field(static=True)
@@ -234,10 +239,9 @@ class Held(eqx.Module):
     def about(self, identities) -> Gaussian:
         """Return the drift in each window, as the first point to expand a law about.
 
-        A command and the drift that it cancels are both large, and the light is that of
-        their sum. So a law of these frames has to start from both. It is a start: lay
-        the line twice more, about the mean that the law finds and with no width. After
-        one pass, even light is off by a third of its error to one.
+        A command and the drift that it cancels are both large, and the light is that
+        of their sum. So a law of these frames has to start from both. For subsequent
+        iterations expand about the fitted mean and check convergence.
 
         Args:
             identities: Names of the exposures, in the order of time.
@@ -255,8 +259,9 @@ class DarkHoleLoop(eqx.Module):
     """A belief about a telescope, and the steps that hold a dark hole with it.
 
     A static error that is not known is a mode that never forgets (``tau_s`` infinite)
-    and starts wide. So the same loop digs, with some hundred modes of the mirror as its
-    drift. For more, use :func:`sense_field` and :func:`conjugate`, which hold no table.
+    and starts wide. For many modes, consider :func:`sense_field` for the field and
+    :func:`conjugate` for a command. The former stores a dense error array with one
+    row per pixel.
 
     Attributes:
         star: The star's field, linear in the modes of the mirror and of the drift.
@@ -268,8 +273,9 @@ class DarkHoleLoop(eqx.Module):
         gap_s: Time between two frames.
         noise_e2: Variance of a pixel that is not from starlight: the electrons that the
             loop expects of dust, sky and dark charge, and the read noise squared.
-        passes: How often the light of a step is expanded, each time about the drift
-            that the frames gave last.
+        passes: Number of linearizations per step, at least one and by default
+            three. The first uses the prediction and each later pass uses the
+            preceding estimate with the original predicted prior.
     """
 
     star: StarField
@@ -296,9 +302,9 @@ class DarkHoleLoop(eqx.Module):
     ) -> "DarkHoleLoop":
         """Solve for the held gain: :func:`conjugate` of the field of each mode.
 
-        The arguments are the attributes, and the ``ridge`` of the gain, in electrons
-        per second for each nm squared. The pixels of the ``hole`` count alike in the
-        gain, and the others not at all.
+        The gain uses unit weights inside the hole and zero outside it. The ridge is
+        in electrons per second per nm squared and must be positive if any pixel is
+        outside the hole. Supply a known command with no spread.
         """
         linear = star.held()
 
@@ -383,25 +389,28 @@ class DarkHoleLoop(eqx.Module):
     def hold(self, observe, truth, belief, dithers_nm, key, *, first_gap_s):
         """Run the loop, one step for each set of dithers.
 
-        **Time** passes in ``truth`` only. The first frame has to start ``first_gap_s``
-        after the moment of ``belief``, and each other one ``gap_s`` after the last.
-        A slew kicks the modes at the start of the next frame. So wait up to there, add
-        the kick, and start with a gap of zero::
+        The caller advances the simulation clock in ``truth``. The loop advances its
+        prediction using the specified gaps and frame duration. The first frame has to
+        start ``first_gap_s`` after the moment of ``belief``, and each other one
+        ``gap_s`` after the last. A slew kicks the modes at the start of the next
+        frame. So wait up to there, add the kick, and start with a gap of zero::
 
             belief = drift.kick(drift.advance(belief, slew_s, 0.0, "slew"), kick)
 
         Args:
             observe: Function ``(truth, command, key) -> (truth, frame)``. The command
                 is a ``Wavefront``, and the frame has ``data`` in electrons and
-                ``status``, both ``(ny, nx)``. The key is new for each frame: it is for
-                its noise, and the history of the drift needs one key for the night. A
-                new function compiles anew, and an ``equinox.Module`` with new values
-                not.
+                ``status``, both ``(ny, nx)``. The key is new for each frame: it is
+                for its noise, and the history of the drift needs one key for the
+                night. Reuse the same function or an ``equinox.Module`` with unchanged
+                static fields, array shapes, and dtypes to reuse a trace.
             truth: Whatever the function hands from one frame to the next.
             belief: What is known about the drifting states, such as
-                ``drift.stationary()``. Other coordinates are dropped.
-            dithers_nm: What is added to the command, ``(S, K, A)``. A step needs two
-                frames at least, since the light that belongs to a pixel takes one.
+                ``drift.stationary()``. Other coordinates are dropped. The selected
+                covariance root must have one column per state.
+            dithers_nm: Commands in nm, shape ``(S, K, A)`` for S positive steps,
+                K frames per step, and A commanded modes. A step needs two frames at
+                least, since the light that belongs to a pixel takes one.
             key: PRNG key for the frames.
             first_gap_s: Time from the belief to the first frame.
 

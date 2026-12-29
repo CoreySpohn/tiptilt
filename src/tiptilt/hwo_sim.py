@@ -77,11 +77,10 @@ def load_hwo_sim(
 ) -> dict:
     """Load an hwo_sim linear E-field directory, sliced to bound memory.
 
-    The sensitivity matrix dominates the footprint: it holds every (segment,
-    Zernike) column at every wavelength and dark-zone pixel in float64.
-    Slicing the Zernike axis is the cheapest large saving, since the low
-    radial orders carry nearly all of a realistic drift. The slice is taken
-    from the memory-mapped file, so the full matrix is never read.
+    The sensitivity matrix stores the real and imaginary parts of every (segment,
+    Zernike) column at every wavelength and dark-zone pixel. The loader slices the
+    memory-mapped array before packing the selected components into complex values. By
+    default it keeps every column.
 
     Args:
         data_dir: Directory holding E0.fits, sensitivities.fits,
@@ -94,7 +93,7 @@ def load_hwo_sim(
             Noll-ordered. Terms are not radial orders: 11 means Noll 1-11,
             radial orders 0-3 complete plus spherical. None keeps all.
         wl_indices: Wavelength indices to keep. None keeps all.
-        dtype: Complex dtype for the loaded fields.
+        dtype: Complex dtype for the loaded fields, complex64 by default.
 
     Returns:
         Dict with keys ``E0`` (num_wl, num_pix), ``G`` (num_wl, num_pix,
@@ -102,9 +101,11 @@ def load_hwo_sim(
         (nx,) in lambda/D, ``wavelengths_nm``, and ``grid`` with its Frame.
 
     Raises:
-        ValueError: If the detector axis is nonuniform, the number of wavelengths
-            disagrees with E0, the sensitivities belong to another E0, or a selected
-            field component does not fit the requested complex dtype.
+        ValueError: If the detector axis is nonfinite, nonuniform, not strictly
+            increasing, shorter than two samples, or inconsistent with the mask width.
+            Also raised for a wavelength count mismatch, inconsistent leading field
+            axes, an out-of-range term count, a real output dtype, or a selected
+            component that does not fit that dtype.
     """
     data_dir = Path(data_dir)
     dark_zone = fits.getdata(data_dir / "dark_zone.fits").astype(bool)
@@ -181,12 +182,11 @@ def segment_zernike_series(
 ) -> tuple[Array, Array]:
     """Shape a flat per-(segment, Zernike) series for the tabulated drift.
 
-    The slicing must match the ``num_zern`` passed to :func:`load_hwo_sim`
-    exactly, or the coefficients contract against the wrong Jacobian columns
-    and the result is silently wrong rather than an error. Both orderings
-    are the format's own: the flat mode axis is ``(segment, Zernike)`` in C
-    order and the Zernike axis is Noll-ordered, so a leading slice of each is
-    the subset the loader's ``[..., :num_zern]`` keeps.
+    The slicing must match the ``num_zern`` passed to :func:`load_hwo_sim` exactly, or
+    the coefficients contract against the wrong Jacobian columns even when the total
+    number of modes agrees. Both orderings are the format's own: the flat mode axis is
+    ``(segment, Zernike)`` in C order and the Zernike axis is Noll-ordered, so a
+    leading slice of each is the subset the loader's ``[..., :num_zern]`` keeps.
 
     Args:
         time_s: Sample times, (T,) seconds.
@@ -195,11 +195,11 @@ def segment_zernike_series(
         num_seg: Number of segments.
         num_zern: Keep the first this many Noll terms per segment. None keeps
             all Z.
-        recenter: Subtract the series mean, so ``eps = 0`` is the window
-            average rather than the series' own zero. Leave it False when the
-            series is already referenced to the wavefront ``E_nom`` was
-            computed at and the question is the departure from it; set it when
-            the question is the spread about a maintained mean.
+        recenter: Subtract the unweighted mean of the sampled rows, so
+            ``eps = 0`` is the sample average rather than the series' own zero. Leave
+            it False when the series is already referenced to the wavefront ``E_nom``
+            was computed at and the question is the departure from it; set it when the
+            question is the spread about a maintained mean.
 
     Returns:
         Tuple ``(time_s, coefficients)``, shaped ``(T,)`` and
@@ -208,7 +208,7 @@ def segment_zernike_series(
 
     Raises:
         ValueError: If the lengths disagree, the mode count does not divide
-            into ``num_seg`` segments, or ``num_zern`` exceeds Z.
+            into ``num_seg`` segments, or ``num_zern`` lies outside 1 through Z.
     """
     time_s = np.asarray(time_s, dtype=float).ravel()
     coeffs = np.asarray(coefficients, dtype=float)

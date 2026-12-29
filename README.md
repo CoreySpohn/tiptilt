@@ -41,13 +41,13 @@ optical path difference in nm, the unit of the modes.
   that a joint fit of the frames needs. See below.
 - **Commands** (`command`): `CommandPath` holds the commands that take a field away, from
   the least to the best. Ask it for the least one that leaves a wanted light, or for the
-  best one at a price. It forms no matrix, so it serves mirrors with thousands of
-  actuators, and it says how far a command may be from the end of its path. The page
+  best one at a price. It needs no dense response matrix. At a given ridge, it
+  bounds the distance to the command on the complete path at that ridge. The page
   `docs/mirror_commands.md` shows it.
 - **Aberration sources** (`speckle`, `turbulence`): paths of the modes as tables
   for a history, and von Karman / frozen-flow screens. The tables are those of drifts
-  that no spectrum can express: a random walk whose variance grows in time, and
-  one-sided creep with a skewed marginal. A drift that forgets is a
+  with time-dependent statistics, a random walk whose variance grows in time, and
+  one-sided creep with a fixed or gamma-distributed rate. A drift that forgets is a
   `priorities.Process`, whose `sample` draws such a table too.
 - **hwo_sim reader** (`hwo_sim`): `load_hwo_sim` reads an hwo_sim linear
   E-field directory (nominal field and sensitivity matrix on the dark-zone
@@ -60,8 +60,8 @@ optical path difference in nm, the unit of the modes.
 - **Pointing** (`lowfs`): `lowfs_calibrate` builds the response matrix of a
   defocused low-order sensor on a forked pickoff arm.
 - **Hardware** (`dm`): a programmable actuator-grid deformable mirror
-  (Gaussian influence functions, per-actuator stroke limits) whose command
-  vector is actuator-space, the language published control algorithms speak.
+  with Gaussian influence functions. Each command gives one OPD value per
+  actuator in nm. Call `clip` explicitly to enforce a stroke limit.
 
 The mode-basis constructors it builds on (`zernike_basis`,
 `segment_ptt_basis`, `fourier_dm_basis`) live in `physicaloptix`.
@@ -70,9 +70,10 @@ The mode-basis constructors it builds on (`zernike_basis`,
 
 Install with `pip install tiptilt`.
 
-Two modes that creep and also wander, without an optical path or external data. They
-are pushed together, and forget the push in 600 and in 7200 seconds. Rates are in nm/s;
-rows contain mode coefficients in nm at each sample time.
+Two modes creep at fixed rates in nm/s and wander with decay times of 600 and
+7200 seconds. `push_nm2` describes their correlated drive. Because the decay
+times differ, the covariance of the modes differs from that of the drive.
+Each row contains the mode coefficients in nm at one sample time.
 
 ```python
 import jax
@@ -149,17 +150,15 @@ _, belief, night = loop.hold(*night_of, jax.random.key(2), first_gap_s=30.0)
 print(night.command_nm.shape, night.about([f"e{i}" for i in range(20)]).mean.shape)
 ```
 
-`night.command_nm` belongs into the exposures that a fit reads. The law of those frames
-is a line, and it matters where the line lies:
+Record each row of `night.command_nm`, including its dither, in the corresponding
+exposure. The printed shapes are `(10, 2, 3)` for ten pairs of commands to three
+modes and `(20,)` for one estimated drift coefficient per exposure.
 
-1. Lay it first about `night.about(names)`.
-2. Lay it twice more, each time about the drift that the law itself found last, with a
-   width of zero. After a single pass even light, such as dust, is off by a third of its
-   error to one, and a planet by a seventh of its error.
-3. Hold the wavefront still in no fewer than 16 parts of a frame when you simulate
-   frames. The law has the light of what moves within a frame, and the frames miss what
-   moves within a part: with 4 parts a sixteenth of that light for a steady drift, and a
-   quarter for a random walk.
+For a joint fit, start the linearization at the recorded commands and the
+mean drift from `night.about(names)`. Supply one exposure name per frame in
+time order. This estimate omits correlations between frames. Check that the
+fit is stable when you expand again about the fitted drift and when you
+refine the time sampling within an exposure.
 
 ## Layout
 

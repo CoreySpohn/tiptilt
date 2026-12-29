@@ -26,7 +26,9 @@ The module `tiptilt.dark_hole` closes a loop on the frames of the
 science, whatever makes them. It senses the star's field with known dithers,
 holds a dark hole with a gain solved once, and hands on the commands and the
 drift that it believed in, so that all frames of a held hole can be fitted
-together. The README has an example.
+together. The README has an example. Enable JAX x64 before constructing a
+`StarField` or calibrating a sensor. A field has shape `(copies, rows, columns)`,
+and the squared magnitudes add over copies to give electrons per second.
 
 New here? [A dark hole with two mirrors](two_mirrors) starts with a mirror that has an error
 of 1 nm, senses its starlight and takes it away.
@@ -37,7 +39,8 @@ estimates of the field and their errors.
 
 For this example install `coronagraphoto` as well as `tiptilt`.
 The times of a history are seconds from the epoch of the scene, like the start of
-an exposure. Here one mode has a variance of 1 nm squared and a memory of ten minutes.
+an exposure. With `held="linear"`, rows give modes at instants, and the
+history must cover the entire exposure. Here one mode has a variance of 1 nm squared and a memory of ten minutes.
 
 ```python notest
 import jax

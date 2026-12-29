@@ -5,12 +5,12 @@ strength follows the von Karman power spectrum of phase
 
     Phi_phi(f) = 0.0229 r0^(-5/3) (f^2 + (1/L0)^2)^(-11/6)
 
-Two sums make a screen. Waves that fit into a square of three times its width are those
-of a Fourier transform, one for each cell of the plane of frequencies. So the halo of an
-image has a speckle in every lambda/D. The slower waves, most of the spectrum, are even
-in the logarithm of the frequency. They bring the structure function to the Kolmogorov
-law ``6.88 (r/r0)^(5/3)`` within 3 percent, from one sample to the width of the screen.
-The transform alone has 0.8 to 0.3 of it. Frozen flow reads the same waves farther
+Two sums make a screen. The Fourier grid spans three screen widths plus the wind
+travel along each axis, rounded up to whole pixels. The slow waves sample logarithmic
+frequency intervals. In ``tests/test_turbulence.py``, the mean phase structure
+function over 1000 screens is checked against the Kolmogorov law ``6.88 (r/r0)^(5/3)``
+at seven separations from 0.1 to 6.3 m with a relative tolerance of 5 percent and no
+finite outer scale. Frozen flow reads the same waves farther
 upwind: by the hypothesis of Taylor the pattern moves and does not change (it does not
 boil). Screens are delivered as OPD
 maps in nanometers, the same unit contract a ``physicaloptix.PhaseScreen`` and the mode

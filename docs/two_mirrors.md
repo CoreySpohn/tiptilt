@@ -1,8 +1,8 @@
 # A dark hole with two mirrors
 
-A telescope mirror is never quite the shape that it should be. An error of one nanometer, a two
-hundredth of a wave, sends some of the starlight past the coronagraph, and there it lies as speckles
-thousands of times brighter than an Earth. Two small mirrors that can be bent take that light away again. To
+A telescope mirror is never quite the shape that it should be. At 550 nm an optical path
+error of 1 nm is 1/550 of a wave. It sends starlight past the coronagraph as speckles.
+Two deformable mirrors can reduce that light. To
 do so they have to know the *field* of the starlight, and a detector shows its square alone.
 
 This page goes through one such correction, with everything in it:
@@ -42,7 +42,7 @@ pupil = drawn.entrance.grid
 
 The shape of a mirror is a sum of waves, each with a name and a size in nm. A wave with 5 periods across the
 mirror moves light that lies 5 lambda/D from the star. We want a dark hole from 3 to 7 lambda/D, so both mirrors
-get all waves with 2.5 to 7.5 periods.
+get sine and cosine modes with integer frequency components and radii from 2.5 to 7.5 cycles per aperture.
 
 ```python continuation
 from dataclasses import replace
@@ -59,7 +59,7 @@ print(len(names), "waves")
 **Why two mirrors?** A mirror at an image of the telescope changes the phase of the light and not its amplitude. But a
 coating that reflects a little more in one place than in another is an error of the amplitude. A second mirror that
 stands some way behind the first one reaches it: on that way a wave of phase turns partly into one of amplitude. So the
-second mirror sits between two stretches of free space, one meter there and one meter back, in a beam that is 48 mm wide.
+second mirror sits between two stretches of free space, a +1 m propagation followed by a -1 m propagation, in a beam that is 48 mm wide.
 
 ```python continuation
 from physicaloptix import Fresnel, OpticalPath, PhaseScreen, PlaneKind, Stage
@@ -91,8 +91,8 @@ sizes in nm, in the order of `names`.
 
 ## The telescope as it is
 
-The real telescope has errors that we do not know: 1 nm rms in the path of the light, and 0.2 percent rms in its
-amplitude. `with_errors` puts maps of both onto the light that enters. `synthesize_psd_surface` draws maps that look like
+The real telescope has errors that we do not know: 1 nm rms in the path of the light, and 0.002 rms in the
+logarithm of its amplitude. `with_errors` puts maps of both onto the light that enters. `synthesize_psd_surface` draws maps that look like
 polished glass.
 
 ```python continuation
@@ -112,7 +112,7 @@ real = model.with_errors(path_nm=1.0 * bumps(3), log_amplitude=0.002 * bumps(4))
 ```
 
 What does the star look like through it? `fields` gives the field of a source, and we want it in the unit in which `tiptilt`
-works, **roots of electrons per second**: its square is what a pixel counts in a second. A star like the Sun at 10 pc gives 1.1e6
+works, **roots of electrons per second**: its square is what a pixel counts in a second. For a Sun-like star at 10 pc we assume 1.1e6
 photons per second, square meter and nm at 550 nm. The band is 10 nm wide, and of 100 photons 36 become electrons.
 
 ```python continuation
@@ -157,9 +157,11 @@ print(f"a perfect telescope: {without:.1e}, the real one: {contrast(flat):.1e}")
 
 Push the mirrors by a small known command. The field gets a known part `p` more, and the light of a pixel changes from
 `|E|^2` to `|E + p|^2`. Push by the opposite, and it is `|E - p|^2`. The difference of the two frames is `4 Re(conj(E) p)`, which
-is a line in the unknown `E`. Two such pairs with different `p` give both parts of `E`, and three give some safety.
+is a line in the unknown `E`. Two pairs determine both parts of `E` if their complex probes are noncollinear at that pixel.
+The example uses three pairs and multiplies rates by the exposure time to get counts.
 
-`probe_set` makes pushes for one mirror, and `sense_field` turns the frames into the field. It wants to know how far the field
+`probe_set` makes pushes for one mirror. It needs light on the pupil and a nonzero
+response there for every push. `sense_field` turns the frames into the field. It wants to know how far the field
 may be from the one that the model expects (`sd`), and believes that a pixel holds one coherent field. So the band has to be
 narrow and the pixels small.
 
@@ -218,7 +220,7 @@ assert not refused[hole].any()
 ## The command
 
 `CommandPath` holds the best command at every price. We ask it for the smallest one that leaves a tenth of the light, or twice
-what no command can take away, if that is more.
+the minimum light on this path, whichever is greater.
 
 The field is not quite a line in the command. So one step does not end the matter: sense again at the new command, and take away
 what is left. Three rounds are enough here. The path takes a step for each product with the answer of the mirrors, and says so if it
@@ -234,13 +236,15 @@ for round_ in range(3):
     command_nm = command_nm + path.for_light(wanted)
     level = float(contrast(command_nm))
     print(
-        f"round {round_ + 1}: contrast {level:.1e}, with {jnp.linalg.norm(command_nm):.1f} nm rms on the mirrors"
+        f"round {round_ + 1}: contrast {level:.1e}, command coefficient norm {jnp.linalg.norm(command_nm):.1f} nm"
     )
 assert level < 2e-2 * before
 ```
 
-The hole ends below the starlight of the perfect telescope. That light comes from the 64 samples and not from a mask, and the mirrors
-take it away with the rest.
+The final mean contrast is below that of the error-free sampled model. The printed
+stroke is the norm of the combined command vector in nm. Each mode has unit rms
+on a disk, but the modes need not be orthogonal there, so the norm does not
+measure the rms optical path of their sum.
 
 A real loop does not know `contrast`, since that is the truth. It takes the light in its own frames without a push.
 
@@ -262,9 +266,11 @@ print(f"one mirror: {contrast(alone):.1e}, two mirrors: {level:.1e}")
 assert contrast(alone) > 3 * level
 ```
 
-That number can be worked out on paper. A path of 1 nm is a phase of $2\pi/550 = 0.0114$ at 550 nm, and the amplitude is wrong by
-0.002. Light goes with the square, so the amplitude alone makes $(0.002/0.0114)^2 = 0.031$ of the light of both: 0.031 times 5.6e-7 is
-1.7e-8. One mirror has taken away the phase, and the rest is what it leaves.
+To estimate the scale, 1 nm of path gives $2\pi/550 \simeq 0.0114$ radians at 550 nm.
+For small errors with comparable spatial spectra, the ratio of amplitude to phase
+power is approximately $(0.002/0.0114)^2 = 0.031$. Multiplying the initial contrast
+of $5.6\times10^{-7}$ by this ratio gives about $1.7\times10^{-8}$, close to the
+one-mirror result of $1.9\times10^{-8}$. The two-mirror result is $3.3\times10^{-9}$.
 
 One mirror darkens one *side* of the star, where it needs to be right in half of the places only. Give the pixels of the other side
 a weight of zero to see it.
