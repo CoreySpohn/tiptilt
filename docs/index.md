@@ -35,10 +35,21 @@ For a loop of your own, `tiptilt.CommandPath` gives the command for a field: the
 for a wanted light, or the best one at a price. [One page](mirror_commands) shows it, with
 estimates of the field and their errors.
 
+For this example install `coronagraphoto` as well as `tiptilt`.
 The times of a history are seconds from the epoch of the scene, like the start of
-an exposure. Not run here, because the covariance and the telescope are yours:
+an exposure. Here one mode has a variance of 1 nm squared and a memory of ten minutes.
 
 ```python notest
+import jax
+import jax.numpy as jnp
+from coronagraphoto import Telescope
+from optixstuff.history import WavefrontHistory
+from priorities import Process
+
+jax.config.update("jax_enable_x64", True)
+names, covariance_nm2, memories_s = ("focus",), [[1.0]], [600.0]
+key = jax.random.key(0)
+area_m2 = 25.0
 times_s = jnp.arange(0.0, 8 * 3600.0, 60.0)
 drift = Process.from_covariance(names, covariance_nm2, memories_s)  # of priorities
 nm = drift.sample(key, times_s)

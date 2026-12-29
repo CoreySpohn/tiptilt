@@ -68,6 +68,8 @@ The mode-basis constructors it builds on (`zernike_basis`,
 
 ## Quick start
 
+Install with `pip install tiptilt`.
+
 Two modes that creep and also wander, without an optical path or external data. They
 are pushed together, and forget the push in 600 and in 7200 seconds. Rates are in nm/s;
 rows contain mode coefficients in nm at each sample time.
