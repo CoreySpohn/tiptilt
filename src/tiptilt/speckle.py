@@ -240,7 +240,9 @@ def creep_trajectory(rates_nm_per_s, *, times_s, key=None, rate_shape=None):
             starts at zero.
         key: A JAX PRNG key, required when ``rate_shape`` is set.
         rate_shape: Gamma shape parameter for the drawn rate. Default
-            ``None``, a deterministic rate.
+            ``None`` gives a deterministic rate. Positive infinity gives the
+            same ramp since the rate variance is the squared mean divided by
+            the shape.
 
     Returns:
         The mode-coefficient trajectory in nm, shape ``(t, m)``.
@@ -256,12 +258,17 @@ def creep_trajectory(rates_nm_per_s, *, times_s, key=None, rate_shape=None):
     if rate_shape is not None:
         if key is None:
             raise ValueError("rate_shape needs a key: the drawn rate is random")
-        if not float(rate_shape) > 0.0:
+        shape = like(rate_shape, rates)
+        if shape.ndim:
+            raise ValueError("rate_shape must be a scalar")
+        if is_traced(shape):
+            shape = eqx.error_if(shape, ~(shape > 0), "rate_shape must be positive")
+        elif not shape > 0:
             raise ValueError(f"rate_shape must be positive, got {rate_shape}")
-        gamma = jax.random.gamma(
-            key, float(rate_shape), shape=rates.shape, dtype=rates.dtype
-        )
-        rates = rates * gamma / float(rate_shape)
+        fixed = jnp.isposinf(shape)
+        finite = jnp.where(fixed, 1.0, shape)
+        gamma = jax.random.gamma(key, finite, shape=rates.shape, dtype=rates.dtype)
+        rates = rates * jnp.where(fixed, 1.0, gamma / finite)
     elapsed_s = like(times - times[0], rates)
     return elapsed_s[:, None] * rates
 

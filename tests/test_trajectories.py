@@ -6,6 +6,7 @@ set by the ensemble size (a variance estimated from ``n`` samples scatters by
 ``sqrt(2/n)``), not by any discretization.
 """
 
+import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -150,12 +151,29 @@ class TestCreepTrajectory:
         np.testing.assert_allclose(skew, [expected, -expected], atol=0.15)
 
     def test_large_shape_approaches_the_deterministic_ramp(self):
+        """Fails if infinite shape leaves any spread or spoils the initial zero."""
         times = jnp.asarray([0.0, 100.0])
         table = creep_trajectory(
             self.RATES, times_s=times, key=jax.random.PRNGKey(0), rate_shape=1e8
         )
         expected = np.outer(np.asarray(times), np.asarray(self.RATES))
         np.testing.assert_allclose(np.asarray(table), expected, rtol=1e-3)
+
+        ramp = eqx.filter_jit(creep_trajectory)
+        fixed = ramp(
+            self.RATES,
+            times_s=times,
+            key=jax.random.key(0),
+            rate_shape=jnp.array(jnp.inf),
+        )
+        np.testing.assert_array_equal(fixed, expected)
+        with pytest.raises(RuntimeError, match="rate_shape"):
+            ramp(
+                self.RATES,
+                times_s=times,
+                key=jax.random.key(0),
+                rate_shape=jnp.array(jnp.nan),
+            )
 
     def test_rate_shape_needs_a_key(self):
         with pytest.raises(ValueError, match="key"):
