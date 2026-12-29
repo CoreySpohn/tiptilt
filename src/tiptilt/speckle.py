@@ -249,7 +249,8 @@ def creep_trajectory(rates_nm_per_s, *, times_s, key=None, rate_shape=None):
 
     Raises:
         ValueError: If rates are not a vector, times are invalid, ``rate_shape`` is
-            set without a ``key``, or if it is not strictly positive.
+            set without a ``key``, or if it is not strictly positive. Under
+            compilation a bad ``rate_shape`` raises a RuntimeError instead.
     """
     times = require_increasing("times_s", times_s)
     rates = as_float_leaf(rates_nm_per_s)
