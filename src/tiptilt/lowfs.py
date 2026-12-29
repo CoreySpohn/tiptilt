@@ -8,9 +8,9 @@ image's LINEAR intensity response to the corrector's modes is calibrated once
 back into coefficients and their errors, which an integrator can hold against
 line-of-sight jitter and low-order drift while the science arm observes.
 
-Even modes (focus, astigmatism, spherical aberration) have no first-order intensity
-signature in an in-focus image, so the sensor arm carries a static DEFOCUS BIAS -- the
-standard defocused low-order sensor.
+For a real, centrosymmetric pupil at focus, even phase modes such as defocus have no
+first-order intensity signature. Supply a defocus bias in the sensing arm when
+calibrating these modes.
 """
 
 import jax
@@ -40,6 +40,7 @@ def lowfs_calibrate(system, input_field, *, arm, stage):
         ``(ny, nx)``, and the ``(n_pixels, n_modes)`` intensity response.
 
     Raises:
+        PrecisionError: If the system or entrance field uses single precision.
         KeyError: If ``arm`` or ``stage`` does not name a branch / trunk stage.
         TypeError: If the named stage is not a ``PhaseScreen``.
     """

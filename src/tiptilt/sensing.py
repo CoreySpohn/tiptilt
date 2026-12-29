@@ -16,13 +16,11 @@ from physicaloptix import ModeBasis
 def probe_set(basis, *, amplitude_nm, light, n_probes=3, seed=0):
     """Deformable-mirror probe commands for pairwise field estimation.
 
-    Each probe is a fixed pseudo-random combination of the deformable mirror's
-    modes, scaled so its wavefront error is ``amplitude_nm`` RMS. A random
-    combination of the band-limited control modes spreads the probe field over
-    the whole controllable region, and several probes give the per-pixel
-    quadrature diversity an estimate needs (``n_probes >= 2``, three or more
-    to condition the inverse). This is the simplest probe that covers an annular
-    dark hole uniformly. The sinc probes of Give'on 2011 are not here.
+    Each probe is a fixed pseudo-random combination of the deformable mirror's modes,
+    scaled so its wavefront error is ``amplitude_nm`` RMS. The returned vectors give
+    one sign only. Apply both signs of each vector. Two pairs can constrain a complex
+    field if the probe responses at that pixel are noncollinear. Check the response at
+    each pixel even when using the default three probes.
 
     Args:
         basis: The deformable mirror's ``ModeBasis`` (its ``B`` sets the OPD
@@ -36,7 +34,12 @@ def probe_set(basis, *, amplitude_nm, light, n_probes=3, seed=0):
             has no pupil.
         n_probes: Number of probes (each applied as a positive and a negative
             pair).
-        seed: Base PRNG seed, so a probe set is deterministic.
+        seed: Base PRNG seed, zero by default.
+
+    Raises:
+        PrecisionError: If the basis or amplitude uses single precision.
+        ValueError: If the basis is empty or is not a dense ModeBasis. For an
+            actuator lattice, pass ``lattice.influence_basis(grid)``.
 
     Returns:
         A list of ``n_probes`` command vectors (each shape ``(n_modes,)``).

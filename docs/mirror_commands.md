@@ -2,12 +2,13 @@
 
 Starlight in a dark hole is the square of a field `E`, and a mirror adds `J c` to that
 field for a command `c`. A command has two sides: the light `|E + J c|^2` that it leaves,
-and its size `|c|`, the stroke. `CommandPath` holds the best answers to both at once. For
+and its size `|c|`, the Euclidean norm of the mode coefficients in nm. `CommandPath` holds the best answers to both at once. For
 each price of a command, called the ridge, one command makes
 
 `|E + J c|^2 + ridge * |c|^2`
 
-least. No smaller command leaves as little light. All of them lie on one path, and
+least within the computed subspace. The squared field norm sums over copies and pixels,
+with each pixel multiplied by its weight. All of them lie on one path, and
 it is laid once for a field.
 
 ## The least command for a wanted light
@@ -47,12 +48,16 @@ Several channels are copies along the first axis of the field, and the modes of 
 mirror are more names. For other arrays, such as the image of a low-order sensor, use
 `CommandPath.from_map` with a linear function.
 
-**No matrix is formed.** The path takes `steps` products with the answer of the mirror and
-as many with its transpose, 100 at most unless you say otherwise. So it also serves a mirror
-with thousands of actuators. A low ridge needs more steps than a high one. The path knows how
-far a command may be from the end of the path (`path.miss_nm(ridge)`), and it raises an
-error instead of a command for which that is above one percent. Build it with more `steps`
-then, or accept more with `rtol`.
+**The full mirror response matrix is optional.** For `K = min(steps, number of modes)`,
+the path uses K forward products and K + 1 transpose products, including the
+initial direction. It factors a (K + 1) by (K + 1) matrix. The default is 100 steps.
+At a given ridge, `path.miss_nm(ridge)` bounds the distance to the command on the
+complete path at that same ridge. The default `rtol=0.01` rejects a bound above
+one percent of the command norm. Increase `steps` or relax `rtol` in that case.
+
+Use a nonnegative ridge. For a target below the starting light, `for_light`
+requires a value strictly above `path.least_light`. To request the endpoint
+directly, use `at_ridge(0.0)` on a complete path.
 
 **The command of a real optic** is the end of several paths, because the field is not
 linear in the command. Take the field of the optic at the last command and add the command
@@ -60,8 +65,7 @@ of its path, or linearize again. With `star.at` of a flat mirror as the field, t
 the whole command and not on its change.
 
 **A loop that asks for a command in every step** should not send images through the optic
-for each of them. Take the answers once, for the pixels of the hole alone. A path for 88 modes
-and 580 pixels then takes 5 ms on one core, where whole images through the optic take 300.
+for each of them. Take the answers once, for the pixels of the hole alone. The following slice preserves the objective because every included pixel has unit weight.
 
 ```python continuation
 inside = hole > 0
@@ -112,12 +116,14 @@ print(jnp.abs(sensed - truth).max(), error.max())
 ```
 
 Two more ways are ready. `tiptilt.dark_hole.sense_field` reads raw frames with any set of
-three or more probes, in electrons. `tiptilt.dark_hole.DarkHoleLoop` learns named modes of a
+three or more probes, in electrons. To constrain both quadratures after removing a
+common background, the probe fields must span two directions after centering. `tiptilt.dark_hole.DarkHoleLoop` learns named modes of a
 drift from all pixels together and holds the hole on its own.
 
 The low-order sensor is the same problem. `lowfs_calibrate` gives an image at rest and its
-answer to the modes, one row for each pixel. With these rows `given` turns an image into the
-modes and their errors.
+answer to the modes, one row for each pixel. Subtract the reference image and flatten the difference in row-major order.
+Whiten both the difference and the response with the noise model before passing
+the resulting factor to `given`.
 
 ## A command for a drift that is foreseen
 

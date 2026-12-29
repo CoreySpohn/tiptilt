@@ -3,8 +3,8 @@
 Each builder returns the modes at some times, one row per time and one column per
 mode, for a ``WavefrontHistory`` of optixstuff, which a telescope plays.
 :func:`random_walk_trajectory` and :func:`creep_trajectory` cover the drift that no
-stationary law can express: variance growing in time, and one-sided creep with a
-skewed marginal. :func:`compose_trajectories` sums tables.
+stationary law can express: variance growing in time, and one-sided creep with a fixed
+or gamma-distributed rate. :func:`compose_trajectories` sums tables.
 
 A drift that forgets is a ``priorities.Process``, also with modes that are pushed
 together (``from_covariance``) or a spectrum with a knee (``from_knee``). It draws a
@@ -20,9 +20,10 @@ windows::
     history = WavefrontHistory(names, times_s, nm, held="linear")
     telescope = Telescope(area_m2, history=history)
 
-Between two samples the history puts the light on a line. It is right on average at
-any step, and ``SpeckleProcess.draw`` of physicaloptix says how fine the times have to
-be for one exposure.
+With ``held="linear"``, the history distributes each time interval between its two
+endpoint samples. For a field linear in the modes this integrates the linear
+interpolation of the endpoint intensities. Refine the time grid to check the exposure
+average for a particular realization.
 """
 
 import equinox as eqx
@@ -245,7 +246,7 @@ def creep_trajectory(rates_nm_per_s, *, times_s, key=None, rate_shape=None):
         The mode-coefficient trajectory in nm, shape ``(t, m)``.
 
     Raises:
-        ValueError: If the time grid fails validation, if ``rate_shape`` is
+        ValueError: If rates are not a vector, times are invalid, ``rate_shape`` is
             set without a ``key``, or if it is not strictly positive.
     """
     times = require_increasing("times_s", times_s)

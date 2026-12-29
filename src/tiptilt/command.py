@@ -48,21 +48,25 @@ class CommandPath(eqx.Module):
         nm = path.for_light(1e-3)  # the least command that leaves 1e-3 electrons/s
         nm = path.at_ridge(2.0)  # the best one at 2 electrons/s for each nm squared
 
-    **No matrix of the mirror is formed.** The path comes from ``steps`` products with
-    the response and as many with its transpose (Golub-Kahan bidiagonalization, as in
-    the LSQR of Paige and Saunders 1982). The lower the ridge, the more steps a command
-    needs. With as many steps as modes the path is complete.
+    **No matrix of the mirror is formed.** For K steps the path uses K response
+    products and K + 1 transpose products, including the initial direction
+    (Golub-Kahan bidiagonalization, as in the LSQR of Paige and Saunders 1982). The
+    lower the ridge, the more steps a command needs. With as many steps as modes the
+    path is complete.
 
-    **It says what its steps miss.** :attr:`least_light` is the light that no command of
-    this path takes away. :meth:`miss_nm` is an upper bound on the distance from a
-    command to the one of the complete path. :meth:`at_ridge` and :meth:`for_light`
-    refuse a command for which that bound is above ``rtol`` of its size.
+    **It says what its steps miss.** :attr:`least_light` is the light that no command
+    of this path takes away. :meth:`miss_nm` is an upper bound on the distance from a
+    command to the one of the complete path at the same ridge. :meth:`at_ridge` and
+    :meth:`for_light` refuse a command for which that bound is above ``rtol`` of its
+    size.
 
-    Derivatives in the ridge and the light are exact. In the star, the field and the
-    weights they are refused, and :func:`tiptilt.dark_hole.conjugate` has them.
+    Differentiate in the ridge or target light in the interior of the path. In the
+    star, the field and the weights they are refused, and
+    :func:`tiptilt.dark_hole.conjugate` has them.
 
     Attributes:
-        along_nm: Directions of the mirror, one in each row, ``(K + 1, A)``.
+        along_nm: Command directions, shape ``(K + 1, A)``, for A modes
+            and K steps (at most A).
         strengths: Size of the answer to each, falling, ``(K + 1,)``. The last one is
             zero and stands for the light that no step reaches.
         parts: The weighted field along each of these answers.
@@ -86,9 +90,9 @@ class CommandPath(eqx.Module):
             field: The field to take away, shape ``(C, ny, nx)``. With the field at the
                 present command the path gives the change of it.
             names: The modes that may be commanded.
-            weights: Weight of each pixel, broadcast to the field. Zero outside the
-                hole.
-            steps: Largest number of steps.
+            weights: Nonnegative pixel weights broadcast to the field, 1 by default.
+                Set these to zero outside the hole.
+            steps: Largest number of steps, 100 by default.
         """
         rows, still = star.places(names), jnp.zeros(len(star.names))
         slope, root = star.linear_map(), safe_sqrt(as_float_leaf(weights))
@@ -107,7 +111,7 @@ class CommandPath(eqx.Module):
             field: What to take away: arrays, real or complex, in the tree and with the
                 weights that ``answer`` returns.
             size: Number of modes.
-            steps: Largest number of steps.
+            steps: Largest number of steps, 100 by default.
         """
         steps, field = min(steps, size), _flat(field)
         rounding = 10 * eps(field)
@@ -180,10 +184,11 @@ class CommandPath(eqx.Module):
         """Return the best command at a price.
 
         Args:
-            ridge: Price of a command, in the unit of the light for each nm squared:
-                electrons per second for a star's field.
+            ridge: Nonnegative price per squared nm of command, in electrons
+                per second per nm squared for a star's field.
             rtol: Largest :meth:`miss_nm` over the size of the command. Above it an
-                error is raised, and more ``steps`` help.
+                error is raised. The default is 0.01. Increase ``steps`` to improve
+                the approximation.
 
         Returns:
             Coefficients in nm, in the order of the names.
@@ -204,8 +209,10 @@ class CommandPath(eqx.Module):
         """Return the ridge whose command leaves this much light.
 
         Args:
-            light: Wanted light in the unit of the weighted square of the field, above
-                :attr:`least_light`.
+            light: Wanted light in the unit of the weighted square of the field,
+                strictly above :attr:`least_light` unless the initial field already
+                meets the target. Use ``at_ridge(0.0)`` for the unregularized
+                endpoint.
 
         Returns:
             The ridge, infinite where the field has no more light than that.
