@@ -236,7 +236,7 @@ for round_ in range(3):
     command_nm = command_nm + path.for_light(wanted)
     level = float(contrast(command_nm))
     print(
-        f"round {round_ + 1}: contrast {level:.1e}, with {jnp.linalg.norm(command_nm):.1f} nm rms on the mirrors"
+        f"round {round_ + 1}: contrast {level:.1e}, command coefficient norm {jnp.linalg.norm(command_nm):.1f} nm"
     )
 assert level < 2e-2 * before
 ```
